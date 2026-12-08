@@ -42,15 +42,15 @@ class Cell(IntEnum):
         return obj
 
 
-    GRASS = (0, 1, "_")
-    HORSE = (1, 1, "H")
-    # Pairing logic is not in this class
-    PORTAL = (2, 1, "O")
-
-    WATER = (3, 0, "~")
-    WALL = (4, 0, "I")
-    BORDER = (5, 0, ".", True)
+    BORDER = (0, 0, ".", True)
     """Sentinel border to enhance speed of internal game logic."""
+    GRASS = (1, 1, "_")
+    HORSE = (2, 1, "H")
+    # Pairing logic is not in this class
+    PORTAL = (3, 1, "O")
+
+    WATER = (4, 0, "~")
+    WALL = (5, 0, "I")
 
     CHERRY = (6, 4, "c")
     APPLE = (7, 11, "a")
