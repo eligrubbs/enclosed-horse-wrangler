@@ -39,6 +39,15 @@ class Grid:
 
     def load_game(self, path: Path):
         """Fill the grid with the contents of one game file."""
+        self.validate_game_file(path)
+
+        return
+
+    def validate_game_file(self, path: Path) -> bool:
+        """Validate whether a game file is valid or not.
+        
+        Throws a GameFileError if not.
+        """
         if path.suffix != self.FILE_SUFFIX:
             raise ValueError(f"Valid game files must end in {self.FILE_SUFFIX}")
 
@@ -107,7 +116,7 @@ class Grid:
                             raise GameFileError(f"Portal {portal_cell} already listed in a pair. This may include the same pair! {_line}")
                         
                         portal_cells_accounted_for.add(portal_cell)
-
+        
         if stage == ParseStage.GRID:
             if portal_cells:
                 raise GameFileError(f"Grid has portals, so a {self.PORTAL_BREAK_STR} line and portal pairs are required.")
@@ -120,5 +129,4 @@ class Grid:
             raise GameFileError(f"There must be an even number of portal Cells, not {portals_seen_count}")
         if not portal_cells_accounted_for.issuperset(portal_cells):
             raise GameFileError("There are portal cells in the Grid not accounted for.")
-
-        return
+        return True
