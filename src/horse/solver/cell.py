@@ -42,11 +42,11 @@ class Cell(IntEnum):
     # Pairing logic is not in this class
     PORTAL = (2, 1, "O")
 
-    WATER = (2, 0, "~")
-    WALL = (3, 0, "I")
+    WATER = (3, 0, "~")
+    WALL = (4, 0, "I")
     # Just for internal game representation
-    BORDER = (4, 0, ".")
+    BORDER = (5, 0, ".")
 
-    CHERRY = (5, 4, "c")
-    APPLE = (6, 11, "a")
-    SWARM = (7, -4, "b")
+    CHERRY = (6, 4, "c")
+    APPLE = (7, 11, "a")
+    SWARM = (8, -4, "b")
