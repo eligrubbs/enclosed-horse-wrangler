@@ -15,7 +15,7 @@ from horse.solver.cell import Cell
         ("BORDER", 0, "."),
         ("CHERRY", 4, "c"),
         ("APPLE", 11, "a"),
-        ("SWARM", -4, "b"),
+        ("BEES", -4, "b"),
     ],
 )
 def test_weight_and_char(name, weight, char):

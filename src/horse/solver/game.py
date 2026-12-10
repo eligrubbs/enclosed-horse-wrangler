@@ -1,11 +1,11 @@
 """Efficient game representation"""
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
 
 from horse.solver.cell import Cell
+from horse.solver.mode import GameMode
 
 
 class GameFileError(ValueError):
@@ -15,9 +15,12 @@ class GameFileError(ValueError):
 @dataclass
 class _ParsedGameData:
     """Internal data structure holding raw information about the game from the parser.
+
+    Everything is already in the padded layout: width/height include the border,
+    and every index is a padded cell id.
     
     Useful because validating already has to gather this stuff, but the extracted data is not
-    in an efficient data structure. So, this intermediate one makes loading the info into the Grid
+    in an efficient data structure. So, this intermediate one makes loading the info into the Game
     easier.
     """
 
@@ -25,94 +28,175 @@ class _ParsedGameData:
     height: int
     cells: list[Cell]
     portal_pairs: set[tuple[int, int]]
+    horse_cells: set[int]
+    budget: int
+    mode: GameMode
 
 
-class Grid:
-    """Game Grid.
-    
-    Holds the representation for a game of enclosed.horse.
-    """
+class Game:
+    """An enclosed.horse game: the grid, its portals, horses, budget and mode."""
 
     FILE_SUFFIX=".horse"
     """All acceptable game files must end in this suffix."""
 
-    PORTAL_BREAK_STR="==="
-    """This line is expected immediately after the grid. What follows is the portal list."""
+    HEADER_REGEX=r"([A-Za-z][A-Za-z ]*):\s*(.*)"
+    """A `Key: value` line. These follow the grid and come before any portal pair."""
+
+    REQUIRED_HEADERS=("budget", "mode")
+    """Every game file must set each of these exactly once (keys ignore case)."""
 
     PORTAL_PAIR_REGEX=r"\((\d+),(\d+)\)"
     """Regex expression used when loading games to decipher what cells are portal pairs"""
 
-    __slots__ = ("width", "height", "_cells", "_stride", "_height", "_portal_links")
-    """Note: There is an internal representation that relies on a sentinel-padded Grid.
-    
-    This adds borders on the outsides so checking edge behavior is not a bounds check.
+    # The grid is sentinel-padded: a ring of BORDER cells surrounds the game.
+    # This adds borders on the outsides so checking edge behavior is not a bounds check.
+    # width, height and every cell id include that border. Game files leave it out;
+    # the parser is the only place that translates.
+    # All internal representations are prefixed with an underscore.
+    __slots__ = (
+        "width",
+        "height",
+        "budget",
+        "mode",
+        "_cells",
+        "_portal_links",
+        "_horse_cells",
+        "_open_cells"
+    )
 
-    All internal representations are prefixed with and underscore.    
-    """
+    width: int
+    """width of grid with sentinel border included."""
+
+    height: int
+    """height of grid with sentinel border included."""
+
+    budget: int
+    """number of walls specified."""
+
+    mode: GameMode
+    """game mode specified."""
+
+    _cells: bytearray
+    """list of Cell types. Represenation includes Sentinel Border."""
+
+    _portal_links: tuple[int, ...]
+    """the corresponding cell ID index has a non-zero value if it is a portal, and it points to the cell ID of the linked portal"""
+
+    _horse_cells: tuple[int] | tuple[int, int]
+    """tuple of cell IDs where horses are. sorted ascending. At most 2 horses, depends on game mode."""
+
+    _open_cells: tuple[int, ...]
+    """cells which a horse can stand on - GRASS, BEES, PORTAL, etc. - sorted ascending. Border and barriers excluded."""
+
 
     def __init__(self, path: Path):
         """Create a game."""
-        self.load_game_file(path)
+        self._load_game_file(path)
 
-
-    def _to_internal(self, idx: int) -> int:
-        """Convert a client-facing Cell index into the index of our internal padded-grid Cell."""
-        r, c = divmod(idx, self.width)
-        return (r+1) * self._stride + (c + 1)
-
-    def _to_external(self, p: int) -> int:
-        """Convert an internal padded-grid Cell index to a client facing """
-        r, c = divmod(p, self._stride)
-        return (r-1) * self.width + (c-1)
-
-    def _rc_to_internal(self, row: int, col: int) -> int:
-        """Turn user passed (row, col) to internal padded Cell ID."""
-        return (row + 1) * self._stride + (col + 1)
 
     def __getitem__(self, rc: tuple[int, int]) -> Cell:
-        """The Cell at (row, col) as you would find it in the game file."""
+        """The Cell at padded (row, col). Row 0 and col 0 are border."""
         row, col = rc
         if not (0 <= row < self.height and 0 <= col < self.width):
             raise IndexError(f"({row}, {col}) is outside the {self.width}x{self.height} grid")
-        return Cell(self._cells[self._rc_to_internal(row,col)])
+        return Cell(self._cells[row * self.width + col])
 
-    def __iter__(self) -> Iterator[Cell]:
-        """Every Cell row by row, as in the game file (border excluded)."""
-        for row in range(self.height):
-            for col in range(self.width):
-                yield self[row, col]
+    # Not iterable, on purpose. Without this line Python would fall back to calling
+    # __getitem__(0), (1), ... and fail with a confusing unpacking error.
+    __iter__ = None
 
     def _init_grid(self, data: _ParsedGameData):
         """Take the internal game representation and instantiate this game."""
-        w, h = data.width, data.height
-        self.width, self.height = w, h
-        self._stride = w + 2
-        self._height = h + 2
+        self.width, self.height = data.width, data.height
+        self.budget, self.mode = data.budget, data.mode
+        self._cells = bytearray(data.cells)
 
-        self._cells = bytearray( self._stride * self._height )
-        
-        for i in range(self.height):
-            start = (i + 1) * self._stride + 1
-            self._cells[start:start + w] = (
-                data.cells[(w * i):(w * (i + 1))]
-            )
-
-        # implicitely the BORDER of top left corner
+        # id 0 is the top-left border corner.
+        # Benefit of sentinel represenation! 0 for checking things, not -1 (less clean imo).
         links = [0] * len(self._cells)
-        for portal_pair in data.portal_pairs:
-            _1 = self._to_internal(portal_pair[0])
-            _2 = self._to_internal(portal_pair[1])
-            links[_1] = _2
-            links[_2] = _1
+        for a, b in data.portal_pairs:
+            links[a], links[b] = b, a
         self._portal_links = tuple(links)
 
-    def load_game_file(self, path: Path):
-        """Fill the grid with the contents of one game file."""
-        data: _ParsedGameData = self.validate_game_file(path)
-        self._init_grid(data)
-        return
+        match sorted(data.horse_cells):
+            case [h]:
+                self._horse_cells = (h,)
+            case [a, b]:
+                self._horse_cells = (a, b)
+            case horses:
+                raise GameFileError(f"Expected 1 or 2 horses, not {len(horses)}.")
 
-    def validate_game_file(self, path: Path) -> _ParsedGameData:
+        # The only place barrier and internal are combined.
+        self._open_cells = tuple(
+            p for p, c in enumerate(self._cells)
+            if not Cell(c).barrier and not Cell(c).internal
+        )
+
+    def _is_border(self, p: int) -> bool:
+        return self._cells[p] == Cell.BORDER
+
+    def _neighbours(self, p: int) -> list[int]:
+        """Cells the horse can step to from p: 4-adjacent plus portal partner.
+
+        Barriers are left out. Border cells are kept: stepping onto one means escaping,
+        and each caller decides what that means.
+        """
+        w = self.width
+        out = [q for q in (p - 1, p + 1, p - w, p + w) if not Cell(self._cells[q]).barrier]
+        partner = self._portal_links[p]
+        if partner and partner not in out:  # paired portals can also be adjacent
+            out.append(partner)
+        return out
+
+    def _reach(self, start: int, through_grass: bool) -> set[int]:
+        """Cells reachable from start without leaving the grid.
+
+        through_grass=False: grass blocks too, so this is what no wall placement can cut.
+        through_grass=True:  only barriers block, so this is the most any placement allows.
+        """
+        seen = {start}
+        stack = [start]
+        while stack:
+            for q in self._neighbours(stack.pop()):
+                if q in seen or self._is_border(q) or (not through_grass and self._can_wall(q)):
+                    continue
+                seen.add(q)
+                stack.append(q)
+        return seen
+
+    def _check_horses(self):
+        """Two-horse modes: kept-apart horses must be separable, sharing ones joinable."""
+        if len(self._horse_cells) == 1:
+            return
+        a, b = self._horse_cells
+        # Shown to a person, so report file positions (no border).
+        (r1, c1), (r2, c2) = self._to_rc(a), self._to_rc(b)
+        where = f"Horses at ({r1 - 1}, {c1 - 1}) and ({r2 - 1}, {c2 - 1})"
+        if self.mode.shared_area:
+            if b not in self._reach(a, through_grass=True):
+                raise GameFileError(
+                    f"{where} can never reach each other, but {self.mode.value} needs one shared enclosure."
+                )
+        elif b in self._reach(a, through_grass=False):
+            raise GameFileError(f"{where} can always reach each other, no wall can separate them.")
+
+    def _can_wall(self, p: int) -> bool:
+        """Can a wall be placed on p. Only grass can hold one."""
+        return self._cells[p] == Cell.GRASS
+
+    def _weight(self, p: int) -> int:
+        return Cell.WEIGHT_MAP[self._cells[p]]
+
+    def _to_rc(self, p: int) -> tuple[int, int]:
+        return divmod(p, self.width)
+
+    def _load_game_file(self, path: Path):
+        """Fill the grid with the contents of one game file."""
+        data: _ParsedGameData = self._validate_game_file(path)
+        self._init_grid(data)
+        self._check_horses()
+
+    def _validate_game_file(self, path: Path) -> _ParsedGameData:
         """Validate whether a game file is valid or not.
         
         Throws a GameFileError if not.
@@ -123,98 +207,122 @@ class Grid:
         with open(path, 'r') as f:
             lines = f.readlines()
 
-        # validating logic
+        # validating logic. Sections, in order: grid rows, `Key: value` headers, portal pairs.
         class ParseStage(IntEnum):
             GRID = 0
-            PORTAL_BREAK = 1
+            HEADERS = 1
             PORTALS = 2
         stage = ParseStage.GRID
 
         cells: list = []
         p_pairs: set[tuple[int, int]] = set()
         width, height = 0, 0
-        horse_cell: int | None = None
-        portal_cells_accounted_for, portal_cells, portals_seen_count = set(), set(), 0
+        horse_cells: set[int] = set()
+        portal_cells_accounted_for: set[int] = set()
+        portal_cells: set[int] = set()
+        headers: dict[str, str] = {}
 
-        for i, line in enumerate(lines):
+        for line in lines:
             _line = line.strip()
 
             if not _line:
                 raise GameFileError("No empty lines allowed ever.")
 
-            # Transition here, maybe
-            if _line == self.PORTAL_BREAK_STR:
-                if stage != ParseStage.GRID:
-                    raise GameFileError("Expected only one Portal break, immediately after the Grid.")
-                stage = ParseStage.PORTAL_BREAK
-            elif stage == ParseStage.PORTAL_BREAK:
+            header = re.fullmatch(self.HEADER_REGEX, _line)
+
+            if stage == ParseStage.GRID and not header:
+                if not Cell.GAME_CHARS.issuperset(_line):
+                    raise GameFileError("Invalid Grid line. Contains Chars not valid for a Cell")
+
+                if width == 0:
+                    width = len(_line)
+                elif len(_line) != width:
+                    raise GameFileError("Grid width must be consistent in all lines.")
+
+                # Padded id of this row's first game cell (row height+1, col 1).
+                row_start = (height + 1) * (width + 2) + 1
+                height += 1
+
+                horse_cells.update(row_start + j for j, x in enumerate(_line) if x == Cell.HORSE.char)
+
+                cells.append(Cell.BORDER)
+                cells.extend(Cell.CHAR_MAP[x] for x in _line)
+                cells.append(Cell.BORDER)
+
+                portal_cells.update(
+                    row_start + j for j, x in enumerate(_line) if x == Cell.PORTAL.char
+                )
+
+            elif header:
+                if stage == ParseStage.PORTALS:
+                    raise GameFileError(f"Headers must come before portal pairs: {_line}")
+                stage = ParseStage.HEADERS
+                key, value = header.group(1).strip().lower(), header.group(2).strip()
+                if key not in self.REQUIRED_HEADERS:
+                    raise GameFileError(f"Unknown header {header.group(1)!r}. Expected one of {self.REQUIRED_HEADERS}.")
+                if key in headers:
+                    raise GameFileError(f"Header {header.group(1)!r} given more than once.")
+                headers[key] = value
+
+            else:
                 stage = ParseStage.PORTALS
+                match = re.fullmatch(self.PORTAL_PAIR_REGEX, _line)
+                if not match:
+                    raise GameFileError(f"Expected portal definition to conform to pattern: {self.PORTAL_PAIR_REGEX}")
 
-            match stage:
-                case ParseStage.GRID:
-                    if not Cell.GAME_CHARS.issuperset(_line):
-                        raise GameFileError("Invalid Grid line. Contains Chars not valid for a Cell")
-                    
-                    if width == 0:
-                        width = len(_line)
-                    elif len(_line) != width:
-                        raise GameFileError("Grid width must be consistent in all lines.")
-    
-                    maybe_horse = _line.find(Cell.HORSE.char)
-                    if maybe_horse != -1:
-                        if horse_cell is not None or _line.count(Cell.HORSE.char) > 1:
-                            raise GameFileError("Two horses are not supported currently.")
-                        horse_cell = (i * width) + maybe_horse
+                def _check_portal(file_idx: int) -> int:
+                    """Translate a file index (no border) to a padded id, and check it."""
+                    r, c = divmod(file_idx, width)
+                    portal_cell = (r + 1) * (width + 2) + (c + 1)
+                    if portal_cell not in portal_cells:
+                        raise GameFileError(f"Portal {file_idx} not found in Grid, but provided in pair: {_line}")
+                    if portal_cell in portal_cells_accounted_for:
+                        raise GameFileError(f"Portal {file_idx} already listed in a pair. This may include the same pair! {_line}")
+                    return portal_cell
 
-                    cells.extend(Cell.CHAR_MAP[x] for x in _line)
-    
-                    portals_seen_count += _line.count(Cell.PORTAL.char)
-                    portal_cells.update(
-                        [(i * width) + j for j, x in enumerate(_line) if x == Cell.PORTAL.char]
-                    )
+                p1 = _check_portal(int(match.group(1)))
+                portal_cells_accounted_for.add(p1)
+                p2 = _check_portal(int(match.group(2)))
+                portal_cells_accounted_for.add(p2)
 
-                case ParseStage.PORTAL_BREAK:
-                    height = i
+                p_pairs.add((p1, p2))
 
-                case ParseStage.PORTALS:
-                    match = re.fullmatch(self.PORTAL_PAIR_REGEX, _line)
-                    if not match:
-                        raise GameFileError(f"Expected portal definition to conform to pattern: {self.PORTAL_PAIR_REGEX}")
-
-                    def _check_portal(portal_cell: int):
-                        if portal_cell not in portal_cells:
-                            raise GameFileError(f"Portal {portal_cell} not found in Grid, but provided in pair: {_line}")
-                        if portal_cell in portal_cells_accounted_for:
-                            raise GameFileError(f"Portal {portal_cell} already listed in a pair. This may include the same pair! {_line}")
-                        return
-
-                    p1 = int(match.group(1))
-                    _check_portal(p1)
-                    portal_cells_accounted_for.add(p1)
-                    p2 = int(match.group(2))
-                    _check_portal(p2)
-                    portal_cells_accounted_for.add(p2)
-
-                    p_pairs.add((p1, p2))
-        
-        if stage == ParseStage.GRID:
-            if portal_cells:
-                raise GameFileError(f"Grid has portals, so a {self.PORTAL_BREAK_STR} line and portal pairs are required.")
-            height = len(lines)
-        if horse_cell is None:
-            raise GameFileError("Horse not found in Grid!")
         if height < 3:
             raise GameFileError(f"A valid horse game must be at least 3 Cells tall, not {height}.")
-        if portals_seen_count % 2 != 0:
-            raise GameFileError(f"There must be an even number of portal Cells, not {portals_seen_count}")
+        for key in self.REQUIRED_HEADERS:
+            if key not in headers:
+                raise GameFileError(f"Missing header {key.capitalize()!r}, e.g. 'Budget: 7' / 'Mode: Regular'.")
+        if not headers["budget"].isdigit():
+            raise GameFileError(f"Budget must be a whole number >= 0, not {headers['budget']!r}.")
+        budget = int(headers["budget"])
+        try:
+            mode = GameMode(headers["mode"])
+        except ValueError:
+            raise GameFileError(
+                f"Unknown mode {headers['mode']!r}. Expected one of {[m.value for m in GameMode]}."
+            ) from None
+        if not horse_cells:
+            raise GameFileError("Horse not found in Grid!")
+        if len(horse_cells) != mode.horses:
+            raise GameFileError(
+                f"Mode {mode.value} needs {mode.horses} horse(s), but the Grid has {len(horse_cells)}."
+            )
+        if len(portal_cells) % 2 != 0:
+            raise GameFileError(f"There must be an even number of portal Cells, not {len(portal_cells)}")
         if not portal_cells_accounted_for.issuperset(portal_cells):
             raise GameFileError("There are portal cells in the Grid not accounted for.")
 
+        # Close the padding: a border row above and below.
+        width, height = width + 2, height + 2
+        cells = [Cell.BORDER] * width + cells + [Cell.BORDER] * width
 
         data = _ParsedGameData(
             width = width,
             height = height,
             cells = cells,
-            portal_pairs = p_pairs
+            portal_pairs = p_pairs,
+            horse_cells = horse_cells,
+            budget = budget,
+            mode = mode,
         )
         return data

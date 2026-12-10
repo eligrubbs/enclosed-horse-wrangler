@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from horse.solver.cell import Cell
-from horse.solver.game import GameFileError, Grid
+from horse.solver.game import Game, GameFileError
+from horse.solver.mode import GameMode
 
 GAMES_DIR = Path(__file__).parent / "games"
 VALID_DIR = GAMES_DIR / "valid"
@@ -32,23 +33,39 @@ INVALID_GAMES = [
     ("portal_pair_trailing_text", "portal definition"),
     ("border_char_in_grid", "Invalid Grid line"),
     ("no_horse", "Horse not found"),
-    ("two_horses_different_rows", "Two horses"),
-    ("two_horses_same_row", "Two horses"),
-    ("portals_without_break", "line and portal pairs are required"),
-    ("too_short_no_break", "at least 3"),
-    ("duplicate_portal_break", "only one Portal break"),
+    ("horses_adjacent", "can always reach each other"),
+    ("horses_adjacent_vertically", "can always reach each other"),
+    ("horses_joined_by_cherry", "can always reach each other"),
+    ("horses_joined_by_portal", "can always reach each other"),
+    ("lovebirds_walled_apart", "can never reach each other"),
+    ("regular_with_two_horses", "needs 1 horse"),
+    ("breakup_with_one_horse", "needs 2 horse"),
+    ("missing_budget", "Missing header 'Budget'"),
+    ("missing_mode", "Missing header 'Mode'"),
+    ("unknown_mode", "Unknown mode 'Polyamory'"),
+    ("unknown_header", "Unknown header 'Walls'"),
+    ("duplicate_header", "more than once"),
+    ("budget_not_a_number", "whole number"),
+    ("budget_negative", "whole number"),
+    ("header_after_portal_pair", "before portal pairs"),
 ]
 
 
 def _file_rows(path: Path) -> list[str]:
     """The grid rows of a game file, read independently of the code under test."""
     lines = path.read_text().splitlines()
-    return lines[: lines.index("===")] if "===" in lines else lines
+    return [line for line in lines if not any(ch in line for ch in ":(")]
 
 
 def _file_pairs(path: Path) -> list[tuple[int, int]]:
-    """The portal pairs of a game file, as flat game indices."""
+    """The portal pairs of a game file, as flat file indices (no border)."""
     return [(int(a), int(b)) for a, b in re.findall(r"\((\d+),(\d+)\)", path.read_text())]
+
+
+def _padded_id(file_idx: int, file_width: int) -> int:
+    """A file index (no border) as a padded cell id. Independent of the code under test."""
+    r, c = divmod(file_idx, file_width)
+    return (r + 1) * (file_width + 2) + (c + 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -57,12 +74,12 @@ def _file_pairs(path: Path) -> list[tuple[int, int]]:
 class TestLoadGame:
     @each_valid_game
     def test_valid_games_load(self, path):
-        Grid(path)
+        Game(path)
 
     @pytest.mark.parametrize(("name", "match"), INVALID_GAMES)
     def test_invalid_games_rejected(self, name, match):
         with pytest.raises(GameFileError, match=match):
-            Grid(INVALID_DIR / f"{name}.horse")
+            Game(INVALID_DIR / f"{name}.horse")
 
     def test_every_invalid_game_is_listed(self):
         """Catch game files added to invalid/ without an expected error."""
@@ -76,47 +93,68 @@ class TestLoadGame:
     def test_rejects_wrong_suffix(self, tmp_path):
         path = tmp_path / "minimal_3x3.txt"
         path.write_text((VALID_DIR / "minimal_3x3.horse").read_text())
-        with pytest.raises(ValueError, match=Grid.FILE_SUFFIX):
-            Grid(path)
+        with pytest.raises(ValueError, match=Game.FILE_SUFFIX):
+            Game(path)
 
 
 # --------------------------------------------------------------------------- #
-# Public interface: game coordinates, no border visible
+# Headers: Budget and Mode
+# --------------------------------------------------------------------------- #
+class TestHeaders:
+    @pytest.mark.parametrize(
+        ("name", "budget", "mode"),
+        [
+            ("minimal_3x3", 4, GameMode.REGULAR),
+            ("two_horses_same_row", 4, GameMode.BREAKUP),
+            ("two_horses_row_wrap", 4, GameMode.DIVORCE),
+            ("two_horses_lovebirds", 6, GameMode.LOVEBIRDS),
+            ("headers_ignore_case", 4, GameMode.REGULAR),
+            ("headers_in_any_order", 4, GameMode.REGULAR),
+        ],
+    )
+    def test_reads_budget_and_mode(self, name, budget, mode):
+        game = Game(VALID_DIR / f"{name}.horse")
+        assert (game.budget, game.mode) == (budget, mode)
+
+    @each_valid_game
+    def test_horse_count_matches_mode(self, path):
+        game = Game(path)
+        assert len(game._horse_cells) == game.mode.horses
+
+
+# --------------------------------------------------------------------------- #
+# Cell access: padded (row, col), the file's cell (r, c) is at (r+1, c+1)
 # --------------------------------------------------------------------------- #
 class TestCellAccess:
     @each_valid_game
-    def test_size_matches_file(self, path):
+    def test_size_is_file_plus_border(self, path):
         rows = _file_rows(path)
-        grid = Grid(path)
-        assert (grid.width, grid.height) == (len(rows[0]), len(rows))
+        game = Game(path)
+        assert (game.width, game.height) == (len(rows[0]) + 2, len(rows) + 2)
 
     @each_valid_game
     def test_every_cell_matches_file(self, path):
-        grid = Grid(path)
+        game = Game(path)
         for r, row in enumerate(_file_rows(path)):
             for c, char in enumerate(row):
-                assert grid[r, c].char == char, f"mismatch at ({r}, {c})"
+                assert game[r + 1, c + 1].char == char, f"mismatch at file ({r}, {c})"
 
     def test_returns_cell_members(self):
-        grid = Grid(VALID_DIR / "minimal_3x3.horse")
-        assert grid[1, 1] is Cell.HORSE
-        assert grid[0, 0] is Cell.GRASS
+        game = Game(VALID_DIR / "minimal_3x3.horse")
+        assert game[2, 2] is Cell.HORSE
+        assert game[1, 1] is Cell.GRASS
+        assert game[0, 0] is Cell.BORDER
 
-    @pytest.mark.parametrize("rc", [(-1, 0), (0, -1), (3, 0), (0, 3), (3, 3)])
+    @pytest.mark.parametrize("rc", [(-1, 0), (0, -1), (5, 0), (0, 5), (5, 5)])
     def test_out_of_range_raises(self, rc):
-        grid = Grid(VALID_DIR / "minimal_3x3.horse")
+        game = Game(VALID_DIR / "minimal_3x3.horse")
         with pytest.raises(IndexError):
-            grid[rc]
+            game[rc]
 
-    @each_valid_game
-    def test_iterates_in_file_order(self, path):
-        """Row by row, border excluded. Non-square games catch swapped row/col."""
-        assert "".join(c.char for c in Grid(path)) == "".join(_file_rows(path))
-
-    def test_contains(self):
-        grid = Grid(VALID_DIR / "minimal_3x3.horse")
-        assert Cell.HORSE in grid
-        assert Cell.BORDER not in grid
+    def test_not_iterable(self):
+        """Iteration is switched off; it must fail cleanly, not via __getitem__(0)."""
+        with pytest.raises(TypeError, match="not iterable"):
+            iter(Game(VALID_DIR / "minimal_3x3.horse"))
 
 
 # --------------------------------------------------------------------------- #
@@ -126,38 +164,34 @@ class TestCellAccess:
 class TestPaddedLayout:
     @each_valid_game
     def test_array_size(self, path):
-        grid = Grid(path)
-        assert grid._stride == grid.width + 2
-        assert grid._height == grid.height + 2
-        assert len(grid._cells) == grid._stride * grid._height
+        game = Game(path)
+        assert len(game._cells) == game.width * game.height
 
     @each_valid_game
     def test_border_is_all_border_cells(self, path):
-        grid = Grid(path)
-        s, h = grid._stride, grid._height
-        ring = [p for p in range(s * h) if p // s in (0, h - 1) or p % s in (0, s - 1)]
-        assert all(grid._cells[p] == Cell.BORDER for p in ring)
+        game = Game(path)
+        w, h = game.width, game.height
+        ring = [p for p in range(w * h) if p // w in (0, h - 1) or p % w in (0, w - 1)]
+        assert all(game._cells[p] == Cell.BORDER for p in ring)
 
     @each_valid_game
-    def test_index_conversions_agree(self, path):
-        grid = Grid(path)
-        for idx in range(grid.width * grid.height):
-            r, c = divmod(idx, grid.width)
-            assert grid._to_internal(idx) == grid._rc_to_internal(r, c)
-            assert grid._to_external(grid._to_internal(idx)) == idx
+    def test_no_border_inside(self, path):
+        game = Game(path)
+        assert game._cells.count(Cell.BORDER) == 2 * (game.width + game.height) - 4
 
     def test_portal_links_known_values(self):
-        """one_portal_pair: game indices 0 and 2 on a 3-wide grid -> internal 6 and 8."""
-        grid = Grid(VALID_DIR / "one_portal_pair.horse")
-        assert grid._portal_links[6] == 8
-        assert grid._portal_links[8] == 6
+        """one_portal_pair: file indices 0 and 2 on a 3-wide grid -> padded ids 6 and 8."""
+        game = Game(VALID_DIR / "one_portal_pair.horse")
+        assert game._portal_links[6] == 8
+        assert game._portal_links[8] == 6
 
     @each_valid_game
     def test_portal_links_match_file(self, path):
-        grid = Grid(path)
+        game = Game(path)
+        file_width = len(_file_rows(path)[0])
         expected = {}
         for a, b in _file_pairs(path):
-            ia, ib = grid._to_internal(a), grid._to_internal(b)
+            ia, ib = _padded_id(a, file_width), _padded_id(b, file_width)
             expected[ia], expected[ib] = ib, ia
         # Every other cell links to 0 (the top-left border corner): "no partner".
-        assert {p: q for p, q in enumerate(grid._portal_links) if q} == expected
+        assert {p: q for p, q in enumerate(game._portal_links) if q} == expected

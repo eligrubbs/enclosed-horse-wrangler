@@ -30,28 +30,32 @@ class Cell(IntEnum):
     
     weight: int
     char: str
+    barrier: bool
+    """Blocks the horse: it can never stand here (water, pre-placed walls)."""
     internal: bool
+    """Not part of the game, only the sentinel border. Reaching one means the horse escaped."""
 
 
-    def __new__(cls, v: int, w: int, c: str, i: bool = False) -> "Cell":
+    def __new__(cls, v: int, w: int, c: str, b: bool, i: bool) -> "Cell":
         obj = int.__new__(cls, v)
         obj._value_ = v
         obj.weight = w
         obj.char = c
+        obj.barrier = b
         obj.internal = i
         return obj
 
 
-    BORDER = (0, 0, ".", True)
+    BORDER = (0, 0, ".", False, True)
     """Sentinel border to enhance speed of internal game logic."""
-    GRASS = (1, 1, "_")
-    HORSE = (2, 1, "H")
+    GRASS = (1, 1, "_", False, False)
+    HORSE = (2, 1, "H", False, False)
     # Pairing logic is not in this class
-    PORTAL = (3, 1, "O")
+    PORTAL = (3, 1, "O", False, False)
 
-    WATER = (4, 0, "~")
-    WALL = (5, 0, "I")
+    WATER = (4, 0, "~", True, False)
+    WALL = (5, 0, "I", True, False)
 
-    CHERRY = (6, 4, "c")
-    APPLE = (7, 11, "a")
-    SWARM = (8, -4, "b")
+    CHERRY = (6, 4, "c", False, False)
+    APPLE = (7, 11, "a", False, False)
+    BEES = (8, -4, "b", False, False)

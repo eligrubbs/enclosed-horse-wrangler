@@ -12,20 +12,20 @@ After playing for a while, I kept getting frustrated after submitting my answer 
 
 ## Problem Specification
 
-After doing some research, you can describe this problem in terms of a series of linear constraints. We have a goal we want to optimize, a budget, constraints, and zero non-linear relationships.
+After doing some research, you can describe this problem in terms of a linear program. We have a goal we want to optimize, a budget, constraints, and zero non-linear relationships.
 
 Here are the components of the problem, and a linear program that can be solved
 
 ```
-l x w grid, cells G: the 2D grid (length l, width w) which contains a set of cells G
+h x w grid, cells G: the 2D grid (height h, width w) which contains a set of cells G
 H: the set of cells that has the horse in it (some game modes have two horses)
-N: the set of cells natural barriers
+W: the set of cells natural barriers (water)
 R: the set of cells with bonus rewards (cherries, apples) or penalties (bees)
 P: the set of pairs of cells containing portals
 k: The wall budget 
 w: the weight of a given cell (1 for cells in P, H, and those only in G; whatever the type is of those in B)
 g: a single cell in G
-B: the set of cells in G that make up its border
+B: An extra set of cells that surround G that make up its border
 ```
 
 ### Linear Program
