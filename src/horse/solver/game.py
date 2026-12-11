@@ -14,14 +14,11 @@ class GameFileError(ValueError):
 
 @dataclass
 class _ParsedGameData:
-    """Internal data structure holding raw information about the game from the parser.
-
-    Everything is already in the padded layout: width/height include the border,
-    and every index is a padded cell id.
+    """Parsed game data in intermediate state.
     
-    Useful because validating already has to gather this stuff, but the extracted data is not
-    in an efficient data structure. So, this intermediate one makes loading the info into the Game
-    easier.
+    Different than Game state because I decided to get a little fancy with the internal storage.
+    
+    Useful because validating already has to gather this stuff.
     """
 
     width: int
@@ -35,7 +32,7 @@ class _ParsedGameData:
 
 
 class Game:
-    """An enclosed.horse game: the grid, its portals, horses, budget and mode."""
+    """An enclose.horse game: the grid, its portals, horses, budget and mode."""
 
     FILE_SUFFIX=".horse"
     """All acceptable game files must end in this suffix."""
@@ -49,11 +46,7 @@ class Game:
     PORTAL_PAIR_REGEX=r"\((\d+),(\d+)\)"
     """Regex expression used when loading games to decipher what cells are portal pairs"""
 
-    # The grid is sentinel-padded: a ring of BORDER cells surrounds the game.
-    # This adds borders on the outsides so checking edge behavior is not a bounds check.
-    # width, height and every cell id include that border. Game files leave it out;
-    # the parser is the only place that translates.
-    # All internal representations are prefixed with an underscore.
+
     __slots__ = (
         "width",
         "height",
@@ -132,7 +125,6 @@ class Game:
             case horses:
                 raise GameFileError(f"Expected 1 or 2 horses, not {len(horses)}.")
 
-        # The only place barrier and internal are combined.
         self._open_cells = tuple(
             p for p, c in enumerate(self._cells)
             if not Cell(c).barrier and not Cell(c).internal
@@ -142,15 +134,14 @@ class Game:
         return self._cells[p] == Cell.BORDER
 
     def _neighbours(self, p: int) -> list[int]:
-        """Cells the horse can step to from p: 4-adjacent plus portal partner.
+        """Only returns open cells (where horse can step), including Sentinel border.
 
-        Barriers are left out. Border cells are kept: stepping onto one means escaping,
-        and each caller decides what that means.
+        Barries and walls are ignored.
         """
         w = self.width
         out = [q for q in (p - 1, p + 1, p - w, p + w) if not Cell(self._cells[q]).barrier]
         partner = self._portal_links[p]
-        if partner and partner not in out:  # paired portals can also be adjacent
+        if partner and partner not in out:
             out.append(partner)
         return out
 
@@ -235,8 +226,6 @@ class Game:
         with open(path, 'r') as f:
             lines = f.readlines()
 
-        # validating logic. Sections, in order: grid rows, `Key: value` headers, portal pairs,
-        # then `#` comments. Comments are last so a `#` line never needs to be told apart from the rest.
         class ParseStage(IntEnum):
             GRID = 0
             HEADERS = 1
@@ -252,7 +241,7 @@ class Game:
         portal_cells: set[int] = set()
         headers: dict[str, str] = {}
         comments: list[str] = []
-        seen_blank = False  # blank lines are only fine at the very end, after the comments
+        seen_blank = False
 
         for line_no, line in enumerate(lines, start=1):
             _line = line.strip()
@@ -283,7 +272,7 @@ class Game:
                 elif len(_line) != width:
                     raise GameFileError("Grid width must be consistent in all lines.")
 
-                # Padded id of this row's first game cell (row height+1, col 1).
+                # cell ID considering sentinel border
                 row_start = (height + 1) * (width + 2) + 1
                 height += 1
 
@@ -315,7 +304,6 @@ class Game:
                     raise GameFileError(f"Expected portal definition to conform to pattern: {self.PORTAL_PAIR_REGEX}")
 
                 def _check_portal(file_idx: int) -> int:
-                    """Translate a file index (no border) to a padded id, and check it."""
                     r, c = divmod(file_idx, width)
                     portal_cell = (r + 1) * (width + 2) + (c + 1)
                     if portal_cell not in portal_cells:
@@ -356,7 +344,6 @@ class Game:
         if not portal_cells_accounted_for.issuperset(portal_cells):
             raise GameFileError("There are portal cells in the Grid not accounted for.")
 
-        # Close the padding: a border row above and below.
         width, height = width + 2, height + 2
         cells = [Cell.BORDER] * width + cells + [Cell.BORDER] * width
 

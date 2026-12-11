@@ -15,7 +15,7 @@ class SolutionFileError(ValueError):
 
 
 def solution_path(game_path: Path) -> Path:
-    """The solution file that goes with a game file: `x.horse` becomes `x.horse.solution`."""
+    """Basically just adds `.solution` suffix."""
     game_path = Path(game_path)
     return game_path.with_name(game_path.name + Solution.FILE_SUFFIX)
 
