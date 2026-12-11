@@ -76,6 +76,37 @@ _HIDE_THINKING_JS = """([id, styleId]) => {
   }
 }"""
 
+TARGET_ID = "horse-target"
+
+_TARGET_JS = """([box, ms, id]) => new Promise((resolve) => {
+  document.getElementById(id)?.remove();
+  const el = document.createElement('div');
+  el.id = id;
+  el.style.cssText = `position:fixed;left:${box.x}px;top:${box.y}px;width:${box.width}px;`
+    + `height:${box.height}px;box-sizing:border-box;border:3px solid #e53e3e;border-radius:8px;`
+    + 'box-shadow:0 0 14px 4px rgba(229,62,62,0.6);pointer-events:none;z-index:2147483646;';
+  document.body.appendChild(el);
+  const anim = el.animate(
+    [{transform: 'scale(2.5)', opacity: 0.3}, {transform: 'scale(1)', opacity: 1}],
+    {duration: ms, easing: 'ease-in', fill: 'forwards'});
+  const onKey = (e) => { if (e.key === 'Escape') anim.cancel(); };
+  document.addEventListener('keydown', onKey, true);
+  const done = (ok) => {
+    document.removeEventListener('keydown', onKey, true);
+    if (!ok) el.remove();
+    resolve(ok);
+  };
+  anim.finished.then(() => done(true), () => done(false));
+})"""
+
+_FLASH_JS = """([id, ms]) => new Promise((resolve) => {
+  const el = document.getElementById(id);
+  if (!el) return resolve();
+  el.style.background = 'rgba(229,62,62,0.45)';
+  el.animate([{opacity: 1}, {opacity: 0}], {duration: ms, easing: 'ease-out', fill: 'forwards'})
+    .finished.then(() => { el.remove(); resolve(); }, () => { el.remove(); resolve(); });
+})"""
+
 _LOADED_JS = """(id) => !!window.__LEVEL__ && window.__LEVEL__.id === id
   && !!document.getElementById('game')"""
 
@@ -180,6 +211,26 @@ class SiteBoard:
 
     def hide_thinking(self) -> None:
         self.page.evaluate(_HIDE_THINKING_JS, [THINKING_ID, THINKING_STYLE_ID])
+
+    def press(self, selector: str, label: str | None = None, duration: float = 1.0,
+              kind: str = "progress") -> bool:
+        """Shrink a red box onto the element, then really click it. False if Esc cancelled.
+
+        Nothing is clicked on cancel. A closed browser makes `page.evaluate` raise, which is
+        left to propagate.
+        """
+        target = self.page.locator(selector).first
+        box = target.bounding_box()
+        if box is None:
+            raise RuntimeError(f"Cannot press {selector!r}: it is not visible.")
+        if label:
+            self.show_banner(label, kind)
+        if not self.page.evaluate(_TARGET_JS, [box, duration * 1000, TARGET_ID]):
+            return False
+        box = target.bounding_box() or box  # it may have moved while the box shrank
+        self.page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        self.page.evaluate(_FLASH_JS, [TARGET_ID, 300])
+        return True
 
 
 def _wait_loaded(page: Any, expected_id: str, url: str, timeout: float) -> None:

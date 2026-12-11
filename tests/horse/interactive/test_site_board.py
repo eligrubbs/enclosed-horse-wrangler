@@ -227,3 +227,72 @@ def test_wait_pumps_playwright_and_reports_closing():
     assert SiteBoard(page, 3, 3).wait(0.2) is True and page.waited == [200.0]
     assert SiteBoard(_WaitPage(closed=True), 3, 3).wait(0.2) is False
     assert SiteBoard(_WaitPage(raises=True), 3, 3).wait(0.2) is False
+
+
+class PressPage:
+    """Fake page whose locator(...).first.bounding_box() yields the queued boxes."""
+
+    def __init__(self, boxes, finished=True):
+        self.boxes = list(boxes)
+        self.finished = finished
+        self.clicks = []
+        self.evals = []
+        self.selectors = []
+        self.first = self
+        self.mouse = self
+
+    def locator(self, sel):
+        self.selectors.append(sel)
+        return self
+
+    def bounding_box(self):
+        return self.boxes.pop(0) if len(self.boxes) > 1 else self.boxes[0]
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+
+    def evaluate(self, js, arg=None):
+        self.evals.append((js, arg))
+        return self.finished if arg and arg[0] is not None and isinstance(arg[0], dict) else None
+
+
+B1 = {"x": 10, "y": 20, "width": 40, "height": 20}
+B2 = {"x": 110, "y": 20, "width": 40, "height": 20}
+
+
+def test_press_clicks_centre_of_reread_box():
+    page = PressPage([B1, B2])
+    assert SiteBoard(page, 2, 2).press("#b", duration=1.5) is True
+    assert page.clicks == [(130.0, 30.0)]
+    assert page.selectors == ["#b"]
+    js, arg = page.evals[0]
+    assert arg == [B1, 1500.0, "horse-target"]  # data as arguments, seconds -> ms
+    assert "Escape" in js and "B1" not in js
+    assert page.evals[1][1][0] == "horse-target"  # the flash
+
+
+def test_press_cancelled_does_not_click():
+    page = PressPage([B1], finished=False)
+    assert SiteBoard(page, 2, 2).press("#b") is False
+    assert page.clicks == []
+    assert len(page.evals) == 1
+
+
+def test_press_not_visible_raises():
+    page = PressPage([None])
+    with pytest.raises(RuntimeError, match="not visible"):
+        SiteBoard(page, 2, 2).press("#b")
+    assert page.evals == []
+
+
+def test_press_label_shows_banner_first():
+    page = PressPage([B1])
+    SiteBoard(page, 2, 2).press("#b", "Pressing Reset", kind="optimal")
+    assert page.evals[0][1][:2] == [BANNER_ID, "Pressing Reset"]
+    assert len(page.evals) == 3
+
+
+def test_press_without_label_shows_no_banner():
+    page = PressPage([B1])
+    SiteBoard(page, 2, 2).press("#b")
+    assert all(a[0] != BANNER_ID for _, a in page.evals)
