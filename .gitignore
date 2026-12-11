@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Scraped data that is not committed
+data/raw/
+data/profile/
+*.tmp
