@@ -45,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--time-limit", type=float, default=60.0, metavar="S",
                    help="seconds per puzzle (default: 60)")
     p.add_argument("--limit", type=int, metavar="N", help="at most N puzzles per kind")
+    p.add_argument("--backend", choices=("cbc", "highs"), default="cbc",
+                   help="ILP solver backend (default: cbc)")
     p.set_defaults(func=_verify)
 
     p = sub.add_parser("solve", help="solve a .horse file with our solver (offline)")
@@ -52,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", action="store_true", help="write FILE.horse.solution")
     p.add_argument("--time-limit", type=float, default=60.0, metavar="S",
                    help="solver time limit in seconds (default: 60)")
+    p.add_argument("--backend", choices=("cbc", "highs"), default="cbc",
+                   help="ILP solver backend (default: cbc)")
     p.set_defaults(func=_solve)
 
     p = sub.add_parser("play", help="solve a site puzzle and submit it if optimal")
@@ -121,7 +125,7 @@ def _verify(args: argparse.Namespace, store: Store, log: Callable[[str], None]) 
     summary = commands.VerifySummary()
     try:
         commands.verify(store, args.kind, args.mode, args.time_limit, args.limit, summary,
-                        emit=lambda line: print(line, flush=True))
+                        emit=lambda line: print(line, flush=True), backend=args.backend)
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
@@ -131,7 +135,7 @@ def _verify(args: argparse.Namespace, store: Store, log: Callable[[str], None]) 
 
 
 def _solve(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
-    return commands.solve_file(args.file, args.save, args.time_limit)
+    return commands.solve_file(args.file, args.save, args.time_limit, backend=args.backend)
 
 
 def _play(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:

@@ -1,5 +1,9 @@
 """Solving the game."""
 
+import time
+from collections.abc import Callable
+
+import highspy
 import pulp as pl
 
 from horse.solver.game import Game
@@ -12,9 +16,21 @@ class SolverError(RuntimeError):
 
 def solve(
     game: Game,
-    time_limit: float | None = None
+    time_limit: float | None = None,
+    backend: str = "cbc",
+    on_incumbent: Callable[[frozenset[int], float, float, float], None] | None = None,
 ) -> Solution | None:
-    """solve the passed game."""
+    """solve the passed game.
+
+    backend is "cbc" or "highs". With "highs", on_incumbent(walls, objective, bound, elapsed)
+    is called from inside the solver each time it finds a better solution: walls are padded
+    cell ids, objective and bound are in the maximization sense, elapsed is seconds since the
+    solve started. It must be quick. CBC has no such hook, so passing it there is an error.
+    """
+    if backend not in ("cbc", "highs"):
+        raise ValueError(f"unknown backend {backend!r}; use 'cbc' or 'highs'")
+    if on_incumbent is not None and backend != "highs":
+        raise ValueError("on_incumbent is only supported by the 'highs' backend")
 
     model = pl.LpProblem("enclosed_horse", pl.LpMaximize)
 
@@ -128,7 +144,32 @@ def solve(
     # always outweighs every wall combined: the wall term only ever breaks ties.
     model += (game.budget + 1) * pl.lpSum(enc_scores) - pl.lpSum(y.values())
 
-    stats = model.solve(pl.COIN_CMD(msg=False, timeLimit=time_limit))
+    if backend == "highs":
+        # PuLP numbers columns by variable id, which is the index HiGHS reports solutions in.
+        wall_cols = {v.id: p for p, v in y.items()}
+        start = time.monotonic()
+
+        def _incumbent(callback_type, message, data_out, data_in, user_data):
+            sol = data_out.mip_solution
+            on_incumbent(
+                frozenset(p for col, p in wall_cols.items() if sol[col] > 0.5),
+                data_out.objective_function_value,
+                data_out.mip_dual_bound,
+                time.monotonic() - start,
+            )
+
+        hooked = on_incumbent is not None
+        solver = pl.HiGHS(
+            msg=False,
+            timeLimit=time_limit,
+            callbackTuple=(_incumbent, None) if hooked else None,
+            callbacksToActivate=(
+                [highspy.cb.HighsCallbackType.kCallbackMipImprovingSolution] if hooked else None
+            ),
+        )
+    else:
+        solver = pl.COIN_CMD(msg=False, timeLimit=time_limit)
+    stats = model.solve(solver)
     
     if stats.status == pl.LpSolveStatus.Infeasible:
         return None

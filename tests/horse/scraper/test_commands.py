@@ -385,13 +385,13 @@ def test_verify_mismatch_when_solution_claims_more(store, monkeypatch):
     real = Solution.from_walls(game, best.walls)
     import dataclasses
     worse = dataclasses.replace(real, optimal=True, scores=tuple(x - 1 for x in real.scores))
-    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None: worse)
+    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None, backend="cbc": worse)
     s = commands.verify(store, "daily", emit=quiet)
     assert s.count("MISMATCH") == 1 and s.failed
-    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None: None)
+    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None, backend="cbc": None)
     s = commands.verify(store, "daily", emit=quiet)
     assert s.count("NONE") == 1 and s.failed
-    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None:
+    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None, backend="cbc":
                         dataclasses.replace(real, optimal=False))
     s = commands.verify(store, "daily", emit=quiet)
     assert s.count("TIMEOUT") == 1 and not s.failed
@@ -419,7 +419,7 @@ def test_verify_solver_time_limit_without_answer_is_timeout(store, monkeypatch):
     from horse.solver.solver import solve
     solve(game).save(games / "a.horse.solution", game)
 
-    def boom(g, time_limit=None):
+    def boom(g, time_limit=None, backend="cbc"):
         raise SolverError("solver stopped without an answer: TimeLimit")
 
     monkeypatch.setattr(commands, "solve", boom)
