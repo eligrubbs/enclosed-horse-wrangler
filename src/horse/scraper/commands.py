@@ -358,7 +358,7 @@ class VerifySummary:
 
 def verify(store: Store, kind: str = "all", mode: str | None = None, time_limit: float = 60.0,
            limit: int | None = None, summary: VerifySummary | None = None,
-           emit: Callable[[str], None] = print) -> VerifySummary:
+           emit: Callable[[str], None] = print, backend: str = "cbc") -> VerifySummary:
     """Solve every `.horse` that has a `.solution` and compare scores. TIMEOUT: the solver hit
     its time limit with an unproven answer (the score still agrees); MISMATCH: scores differ;
     NONE: the solver found no enclosure. A solver error that is a time limit
@@ -380,7 +380,7 @@ def verify(store: Store, kind: str = "all", mode: str | None = None, time_limit:
             expected = Solution.load(sol_path, game)
             start = time.monotonic()
             try:
-                ours = solve(game, time_limit=time_limit)
+                ours = solve(game, time_limit=time_limit, backend=backend)
             except SolverError as exc:
                 # e.g. the time limit ran out before any answer was found
                 ours, error = None, str(exc)
@@ -427,7 +427,7 @@ def describe(game: Game, solution: Solution, emit: Callable[[str], None] = print
 
 
 def solve_file(path: Path, save: bool = False, time_limit: float = 60.0,
-               emit: Callable[[str], None] = print) -> int:
+               emit: Callable[[str], None] = print, backend: str = "cbc") -> int:
     """Solve a `.horse` file and print the answer. Returns the exit code."""
     path = Path(path)
     try:
@@ -436,7 +436,7 @@ def solve_file(path: Path, save: bool = False, time_limit: float = 60.0,
         print(f"Cannot load {path}: {exc}", file=sys.stderr)
         return 1
     try:
-        solution = solve(game, time_limit=time_limit)
+        solution = solve(game, time_limit=time_limit, backend=backend)
     except SolverError as exc:
         print(f"Solver failed: {exc}", file=sys.stderr)
         return 1
@@ -460,8 +460,13 @@ class PlayClient(Protocol):
 
 def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekly: bool = False,
          dry_run: bool = False, time_limit: float = 60.0,
-         emit: Callable[[str], None] = print) -> int:
-    """Fetch a puzzle, solve it, and submit only if we match the site's optimal score."""
+         emit: Callable[[str], None] = print, interactive: bool = False) -> int:
+    """Fetch a puzzle, solve it, and submit only if we match the site's optimal score.
+
+    With `interactive`, the solve is drawn on the site's board and, if our score equals the
+    site's optimal and the level is not yet submitted, the site's own Submit button is pressed
+    (never the API). `dry_run` then means "draw, but don't press".
+    """
     def fail(msg: str) -> int:
         print(msg, file=sys.stderr)
         return 1
@@ -495,6 +500,10 @@ def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekl
             game = Game(game_file)
         except GameFileError as exc:
             return fail(f"Translated game is invalid: {exc}")
+    if interactive:
+        from horse.interactive.play import play_interactive
+        return play_interactive(client, level, game, time_limit, emit=emit,
+                                submit=not dry_run)
     try:
         solution = solve(game, time_limit=time_limit)
     except SolverError as exc:

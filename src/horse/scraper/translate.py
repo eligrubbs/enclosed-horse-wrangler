@@ -8,7 +8,7 @@ from horse.solver.mode import GameMode
 
 SITE_URL = "https://enclose.horse"
 
-KINDS = ("daily", "weekly", "bonus")
+KINDS = ("daily", "weekly", "bonus", "community")
 
 TILE_CHARS = {
     ".": "_", "~": "~", "H": "H", "U": "H", "C": "c", "G": "a", "S": "b", "W": "I",
@@ -62,7 +62,9 @@ class SiteLevel:
         """Build a level from an archive item, `/daily`, `/weekly` or `/daily/bonus` response.
 
         A bonus response has no number, date or name of its own, so `parent` (the daily it
-        belongs to) supplies them. The name is "<parent name> bonus".
+        belongs to) supplies them. The name is "<parent name> bonus". A community level (the
+        page's `__LEVEL__` or `/levels/<id>`) has no number, date or optimal score: they become
+        0, "" and None. Its `bonusType` describes its bonus, so the level itself plays Regular.
         """
         if kind not in KINDS:
             raise ValueError(f"Unknown kind {kind!r}, expected one of {KINDS}.")
@@ -72,6 +74,11 @@ class SiteLevel:
             name = f"{parent.name}{BONUS_SUFFIX}"
             creator = parent.creator
             parent_id = parent.id
+        elif kind == "community":
+            number, date = 0, ""
+            name = raw.get("name") or ""
+            creator = raw.get("creatorName") or ""
+            parent_id = None
         else:
             number = _first(raw, "number", "dayNumber", "weekNumber")
             date = _first(raw, "date", "dailyDate", "weeklyDate")

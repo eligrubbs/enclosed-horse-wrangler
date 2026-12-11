@@ -4,6 +4,19 @@ I was tired being only 1 or 2 points off the optimal solution on the daily [encl
 
 A solver for the https://enclose.horse web game.
 
+<table>
+  <tr>
+    <th>Daily</th>
+    <th>Bonus (Lovebirds)</th>
+    <th>Community levels</th>
+  </tr>
+  <tr>
+    <td><img src="docs/media/daily.gif" width="280" alt="The solver enclosing the horse on the 2026-12-05 daily and submitting a perfect 93"></td>
+    <td><img src="docs/media/bonus.gif" width="280" alt="The solver enclosing two horses together on the 2026-12-05 Lovebirds bonus and submitting a perfect 96"></td>
+    <td><img src="docs/media/community.gif" width="280" alt="The solver enclosing the horse on the community level Bagua Square for a score of 346"></td>
+  </tr>
+</table>
+
 ## About
 
 This web game lets you solve daily puzzles where the object is to enclose the horse using a fixed budget of walls to prevent it from wandering off into the outside world.
@@ -59,38 +72,16 @@ Game elements:
 
 Claude helped out here building the pipes to reach the game, respect it while scraping, and collect games in a format compatible with what I decided on in the solver.
 
-Build a local archive of the site's puzzles (`uv run horse ...`). Global options go before the
-subcommand: `--data-dir DIR` (default `./data`), `--delay SECONDS` between site requests
-(default 1.0) and `-v` for progress.
+Everything runs through one command, `uv run horse <subcommand>`; `--help` on any of them lists its options.
 
-```
-horse fetch [--kind daily|weekly|bonus|all] [--since YYYY-MM-DD] [--limit N] [--refresh]
-horse translate [--kind daily|weekly|bonus|all]
-horse solutions [--kind daily|weekly|bonus|all] [--limit N] [--refresh]
-horse verify [--kind daily|weekly|bonus|all] [--mode regular|lovebirds|breakup|divorce] [--time-limit S] [--limit N]
-horse solve FILE.horse [--save] [--time-limit S]
-horse play [--date YYYY-MM-DD] [--bonus] [--weekly] [--dry-run] [--time-limit S]
-```
+| Command | What it does |
+|---|---|
+| `horse fetch` | Downloads the site's archive of daily, weekly and bonus puzzles. Polite, resumable, read-only. |
+| `horse translate` | Turns the downloaded puzzles into `.horse` files, offline. |
+| `horse solutions` | Saves an optimal solution from each puzzle's leaderboard as a `.solution` file. |
+| `horse verify` | Checks the solver against every stored optimal solution. |
+| `horse solve FILE.horse` | Solves one puzzle file and prints the board, score and walls. |
+| `horse play` | Solves today's puzzle (or `--date`, `--bonus`, `--weekly`) and submits it only if it matches the site's best score. |
+| `horse play --interactive` | Opens the game in a browser and plays along with you: it solves whatever level you're on, draws the walls and presses Submit. Press Reset to hand a level you've started to the solver. |
 
-- `fetch` pages through the site's archive (read-only requests, one at a time) and stores each
-  puzzle as raw JSON in `data/raw/levels/`. It stops at `--since`, at `--limit`, or once the
-  archive is already stored, so a second run fetches nothing. `--refresh` re-saves what is
-  stored. Ctrl-C is safe: run it again to resume.
-- `translate` works offline. It writes a `.horse` file per supported puzzle to
-  `data/games/{daily,bonus,weekly}/`, and lists the puzzles it can't translate (Costly Walls,
-  Lava Gates, bad data) in `data/skipped.txt`. Running it again changes nothing.
-- `solutions` takes, for each `.horse` file without a `.solution`, the first leaderboard entry
-  that reaches the optimal score, downloads that submission (read-only GETs, cached in
-  `data/raw/submissions/`) and saves it as `x.horse.solution`. A puzzle with no optimal entry is
-  reported and skipped. If the walls don't score the site's optimal score under our rules, it is
-  reported as a scoring disagreement and the command exits non-zero. Resumable.
-- `verify` works offline. It solves every puzzle that has a `.solution` and compares scores:
-  `OK`, `MISMATCH`, `TIMEOUT` (time limit reached, default 60 s) or `NONE`. It exits non-zero
-  on a MISMATCH or NONE and lists the 10 slowest puzzles.
-- `solve` works offline. It solves one `.horse` file and prints the grid with `X` on each wall,
-  the score, the per-area scores, walls used against the budget and whether the answer is proven
-  optimal. `--save` writes `FILE.horse.solution`. Exits 1 if there is no answer.
-- `play` fetches the puzzle for `--date` (default today; `--bonus` for its bonus, `--weekly` for the
-  weekly), translates and solves it, and submits the walls anonymously only if our score equals
-  the site's optimal score. `--dry-run` prints the grid, score and the walls (site indices) it
-  would submit, without submitting. Unsupported puzzles (e.g. Costly Walls) exit 1.
+Submissions are anonymous, and `--dry-run` solves without submitting.

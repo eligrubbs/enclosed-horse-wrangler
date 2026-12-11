@@ -4,6 +4,7 @@ Notes on how the game website works, gathered by probing it on 2026-12-10.
 
 - [API.md](API.md): the HTTP endpoints, with request and response shapes.
 - [MAP_FORMAT.md](MAP_FORMAT.md): the site's map characters, mode names and `wallData`, and how each maps to our `.horse` format.
+- [UI.md](UI.md): driving the board in a browser: clicking cells, reset, reading walls back, and the Submit button.
 
 ## The essentials
 

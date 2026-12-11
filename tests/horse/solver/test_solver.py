@@ -9,6 +9,7 @@ Two kinds of checks:
 All (row, col) here are padded: the file's cell (r, c) is (r+1, c+1).
 """
 import re
+import time
 from collections import deque
 from itertools import combinations
 from pathlib import Path
@@ -18,8 +19,11 @@ import pytest
 from horse.solver.cell import Cell
 from horse.solver.game import Game
 from horse.solver.mode import GameMode
-from horse.solver.solver import solve
+from horse.solver.solution import Solution, solution_path
+from horse.solver.solver import SolverError, solve
 
+REPO_GAMES = Path(__file__).parents[3] / "data" / "games"
+BACKENDS = ["cbc", "highs"]
 GAMES_DIR = Path(__file__).parent / "games"
 SOLVER_DIR = GAMES_DIR / "solver"
 VALID_DIR = GAMES_DIR / "valid"
@@ -109,6 +113,7 @@ def _brute_force(path: Path, budget: int) -> int | None:
 # --------------------------------------------------------------------------- #
 # Hand-worked answers
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("name", "budget", "score", "walls"),
     [
@@ -126,17 +131,18 @@ def _brute_force(path: Path, budget: int) -> int | None:
         ("divorce_equal_by_score", 1, 10, ((2, 4),)),  # Hc | ____H: 1+4 == 4+1, 2 cells vs 5
     ],
 )
-def test_known_answers(name, budget, score, walls):
+def test_known_answers(name, budget, score, walls, backend):
     path = SOLVER_DIR / f"{name}.horse"
     if not path.exists():
         path = VALID_DIR / f"{name}.horse"
-    solution = solve(_game(path, budget))
+    solution = solve(_game(path, budget), backend=backend)
     assert solution is not None
     assert solution.score == score
     assert solution.walls == walls
     assert solution.optimal
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("name", "budget"),
     [
@@ -147,11 +153,11 @@ def test_known_answers(name, budget, score, walls):
         ("divorce_corridor", 1),        # one wall splits 5 cells unevenly
     ],
 )
-def test_impossible_returns_none(name, budget):
+def test_impossible_returns_none(name, budget, backend):
     path = SOLVER_DIR / f"{name}.horse"
     if not path.exists():
         path = VALID_DIR / f"{name}.horse"
-    assert solve(_game(path, budget)) is None
+    assert solve(_game(path, budget), backend=backend) is None
 
 
 @pytest.mark.parametrize("name", ["rock_enclosure", "water_moat"])
@@ -209,11 +215,107 @@ def test_budget_comes_from_the_game():
 # --------------------------------------------------------------------------- #
 # Brute-force cross-check
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("budget", [0, 1, 2, 3, 4])
 @pytest.mark.parametrize("path", ALL_GAMES, ids=lambda p: p.stem)
-def test_matches_brute_force(path, budget):
-    solution = solve(_game(path, budget))
+def test_matches_brute_force(path, budget, backend):
+    solution = solve(_game(path, budget), backend=backend)
     expected = _brute_force(path, budget)
     assert (solution.score if solution else None) == expected
     if solution:
         assert len(solution.walls) <= budget
+
+
+# --------------------------------------------------------------------------- #
+# HiGHS backend: incumbent hook and real puzzles
+# --------------------------------------------------------------------------- #
+def _collect_incumbents(game: Game):
+    calls = []
+    solution = solve(game, backend="highs", on_incumbent=lambda *a: calls.append(a))
+    return solution, calls
+
+
+@pytest.mark.parametrize("name", ["minimal_3x3", "bee_in_corridor", "lovebirds_corridor"])
+def test_on_incumbent_fires_and_ends_on_the_answer(name):
+    path = SOLVER_DIR / f"{name}.horse"
+    if not path.exists():
+        path = VALID_DIR / f"{name}.horse"
+    game = _game(path, 4)
+    solution, calls = _collect_incumbents(game)
+    assert solution is not None
+    assert calls
+    walls, objective, bound, elapsed = calls[-1]
+    assert isinstance(walls, frozenset)
+    assert sorted(game._to_rc(p) for p in walls) == list(solution.walls)
+    assert objective == pytest.approx((game.budget + 1) * solution.score - len(solution.walls))
+    assert bound >= objective - 1e-6
+    assert elapsed >= 0
+
+
+def test_on_incumbent_objective_never_decreases():
+    game = Game(REPO_GAMES / "daily" / "0001_2025-12-30_inspiration.horse")
+    _, calls = _collect_incumbents(game)
+    objectives = [c[1] for c in calls]
+    assert objectives == sorted(objectives)
+    assert [c[3] for c in calls] == sorted(c[3] for c in calls)
+
+
+def test_on_incumbent_needs_highs():
+    game = Game(VALID_DIR / "minimal_3x3.horse")
+    with pytest.raises(ValueError):
+        solve(game, backend="cbc", on_incumbent=lambda *a: None)
+
+
+def test_unknown_backend():
+    with pytest.raises(ValueError):
+        solve(Game(VALID_DIR / "minimal_3x3.horse"), backend="gurobi")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "daily/0062_2026-03-01_unlucky.horse",
+        "daily/0234_2026-08-20_mini-corners.horse",
+        "daily/0222_2026-08-08_mini-dots.horse",
+        "bonus/0230_2026-08-16_mini-ladder-bonus.horse",
+    ],
+)
+def test_real_puzzles_match_site_optimum(rel, backend):
+    path = REPO_GAMES / rel
+    if not solution_path(path).exists():
+        pytest.skip("puzzle data not present")
+    game = Game(path)
+    solution = solve(game, backend=backend)
+    assert solution.optimal
+    assert solution.score == Solution.load(solution_path(path), game).score
+
+
+# --------------------------------------------------------------------------- #
+# HiGHS backend: cancellation
+# --------------------------------------------------------------------------- #
+def test_should_stop_needs_highs():
+    game = _game(VALID_DIR / "minimal_3x3.horse", 1)
+    with pytest.raises(ValueError):
+        solve(game, backend="cbc", should_stop=lambda: True)
+
+
+def test_should_stop_interrupts_a_slow_solve():
+    """This daily takes ~10 s with HiGHS; an immediate stop must end it in a few seconds."""
+    game = Game(REPO_GAMES / "daily" / "0335_2026-11-29_dry-viii.horse")
+    polls = []
+    started = time.monotonic()
+    try:
+        solve(game, backend="highs", should_stop=lambda: polls.append(1) or True)
+    except SolverError:
+        pass  # interrupted before any answer: allowed
+    assert time.monotonic() - started < 4.0
+    assert polls
+
+
+def test_should_stop_false_changes_nothing():
+    game = _game(SOLVER_DIR / "bee_in_corridor.horse", 4)
+    plain = solve(game, backend="highs")
+    watched = solve(game, backend="highs", should_stop=lambda: False,
+                    on_incumbent=lambda *a: None)
+    assert watched.walls == plain.walls and watched.optimal
