@@ -29,10 +29,11 @@ _BANNER_JS = """([id, text, colour]) => {
   if (!el) {
     el = document.createElement('div');
     el.id = id;
-    el.style.cssText = 'position:fixed;top:0;left:50%;transform:translateX(-50%);'
-      + 'z-index:2147483647;pointer-events:none;padding:4px 14px;color:#fff;'
-      + 'font:600 14px sans-serif;border-radius:0 0 8px 8px;max-width:90vw;'
-      + 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    // Same card as the thinking dialog, minus the spinner; clicks pass through to Submit.
+    el.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);'
+      + 'z-index:2147483647;pointer-events:none;padding:22px 32px;color:#fff;'
+      + 'border-radius:12px;text-align:center;max-width:80vw;'
+      + 'font:600 18px sans-serif;box-shadow:0 4px 24px rgba(0,0,0,0.5);';
     document.body.appendChild(el);
   }
   el.textContent = text;
