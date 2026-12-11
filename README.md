@@ -1,4 +1,4 @@
-# enclosed-horse-wrangler
+# enclose-horse-wrangler
 
 I was tired being only 1 or 2 points off the optimal solution on the daily [enclose.horse](https://enclose.horse) puzzle. So I wrote a little solver for it.
 
@@ -25,6 +25,10 @@ There are bonus game types which slightly different objectives which give you a 
 ## Problem Specification
 
 After doing some research, you can describe this problem in terms of a linear program. We have a goal we want to optimize, a budget, constraints, and zero non-linear relationships.
+
+Notably, some students at UC San Diego have done this exact project, although I found their code kind of hard to understand. I think I prefer mine.
+
+K. Trinh, S. Gadient, A. Du, E. Tomson, and Ö. Özerdem, ["Solving enclose.horse to Optimality via Multi-Commodity Flow Integer Linear Programming Reduction"](https://kytrinh.me/papers/eh_ilp_solver.pdf), University of California, San Diego, 2026.
 
 There are a few bonus game modes that I have encountered on the site that change the problem slightly:
 
@@ -55,12 +59,14 @@ Game elements:
 - open cells must either be empty, have wall over it, or belong to exactly 1 enclosure
 - any open cell that is next to a border cannot belong to any enclosure
 - for an open cell in an enclosure, it's open cell neighbors but be in the same enclosure, or there must be a wall on that neighbor 
-- a family of constraints that built up how we can define what exactly an enclosure is. Standard "flow" modeling in linear programming:
+- a family of constraints that built up how we can define what exactly an enclosure is. [Standard "flow" modeling](https://en.wikipedia.org/wiki/Multi-commodity_flow_problem) in linear programming:
+    Here, every open cell is a commodity, so every open cell needs to drain 1.
   - flow conservation: one cells inflow must match it's outflow, save a budget of 1 for the cell itself that it takes up
   - flow source: the source cell must have a total flow equal to the number of cells in the enclosure.
     - Note: I just pick the horse with the lowest cell number to be the "source". That handles Love Birds where two horses are in one enclosure.
   - flow bounds: only cells in an enclosure can distribute flow between their neighbors.
     - This prevents flow from sneakily stretching across non-enclosed regions (through walls, over empty fields) to reach an isolated, enclosed pocket that might have lots of cherries or apples which would otherwise help raise the score.
+  - flow capacity: set that the flow can never exceed the number of open cells minus 1 (where the horse stands)
 - the optimization objectives
   - We want to maximize the score, and minimize having extra walls. We can ensure both are done by multiplying the score by a large number, then subtracting the number of uinplaced walls. If they are both on the same scale, I've observed some flip-flopping where the solution was 1 less than optimal. 
   - If we are playing in Bitter Divorce, the two enclosures must have the same score
