@@ -84,8 +84,9 @@ def solve(
                 inflow_struct[i][n_id].append(flow_struct[i][(c_id, n_id)])
                 outflow_struct[i][c_id].append(flow_struct[i][(c_id, n_id)])
 
-                # Constraint: For every open cell p, if it is in an enclosure, it's neighor q must also
-                # be in that same enclosure in order for the model to attribute "flow" between them 
+                # Constraint: Flow in enclosure i may only be passed between edges where both cells
+                # are in the enclosure. This makes sure we don't create isolated pockets with walls to inflate
+                # the score. Note: Only one of the below is necessary, but I have both for my own clarity
                 model += flow_struct[i][(c_id, n_id)] <= max_flow * x_enc[c_id]
                 model += flow_struct[i][(c_id, n_id)] <= max_flow * x_enc[n_id]
 

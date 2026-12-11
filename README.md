@@ -1,50 +1,63 @@
 # enclosed-horse-wrangler
 
-A solver for the https://enclosed.horse web game.
+I was tired being only 1 or 2 points off the optimal solution on the daily [enclose.horse](https://enclose.horse) puzzle. "Ther
+
+A solver for the https://enclose.horse web game.
 
 ## About
 
-This web game lets you solve daily puzzles where the object is to enclose the horse using a fixed budget of walls to prevent it from wandering off into the outside world beyond the grid that defines the puzzle.
+This web game lets you solve daily puzzles where the object is to enclose the horse using a fixed budget of walls to prevent it from wandering off into the outside world.
 
 You get points for how big the region is and bonuses/penalties for including certain spaces too (sometimes the best score is the least negative!).
 
-After playing for a while, I kept getting frustrated after submitting my answer and seeing it was just 2 points or so from optimal. I wanted to explore building a solver so I can understand the problem better, and maybe end up with some strategies to help me top each daily challenge.
+There are bonus game types which slightly different objectives which give you a little extra challenge and breaks up the monotiny of just enclosing the horse. Sometimes you want to enclose two horses together, keep two horses apart, or perfectly partition two regions so the scores are equal.
 
 ## Problem Specification
 
 After doing some research, you can describe this problem in terms of a linear program. We have a goal we want to optimize, a budget, constraints, and zero non-linear relationships.
 
-Here are the components of the problem, and a linear program that can be solved
+There are a few bonus game modes that I have encountered on the site that change the problem slightly:
 
-```
-h x w grid, cells G: the 2D grid (height h, width w) which contains a set of cells G
-H: the set of cells that has the horse in it (some game modes have two horses)
-W: the set of cells natural barriers (water)
-R: the set of cells with bonus rewards (cherries, apples) or penalties (bees)
-P: the set of pairs of cells containing portals
-k: The wall budget 
-w: the weight of a given cell (1 for cells in P, H, and those only in G; whatever the type is of those in B)
-g: a single cell in G
-B: An extra set of cells that surround G that make up its border
-```
+- Love Birds: Two horses, need to share an enclosure
+- Breakup: Two horses, need separate enclosures
+- Bitter Divorce: Two horses, need separate enclosures that are the same size
 
-### Linear Program
+### Components of the problem
 
-Variables:
-1. x_g in {0,1} - cell in region of solution
-2. y_g in {0,1} - cell has a wall placed
+Internally I represent the grid you see online pretty directly. To make the math easier in checking, I added a border that directly represents "outside". There's tradeoffs to this of course, especially during the initialization, but I found the simpler bound checking much more pleasant.
 
-Maximize SUM_g w_g * x_g
+Game elements:
 
-such that
+- G: the set of cells that make up the grid and border
+- O: the set of cells that are "open" - a horse can walk over it
+- h: The set cells that are horses
+- W: The set of cells that are water
+- y: the set of cells that represent the placed walls.
+- b: total budget in problem definition
+- E: A set of sets. Each outer set corresponds to a set of cells that are disjoint.
+  - This helps capture the separate enclosures that may vary by game type.
 
-1. x_g = 1 for all g in H
-2. x_g = 0 for all g in B
-3. y_g = 0 for all g in N, R, H, or P
-4. x_g + y_g <= 1
-5. x_g' <= x_g + y_g for all (g, g') in E
-6. 
+### List of constraints
+
+- There can be no more walls than the budget
+- Every horse must be in their respective enclosure
+  - For the Love Birds game mode, they share just one enclosure.
+- open cells must either be empty, have wall over it, or belong to exactly 1 enclosure
+- any open cell that is next to a border cannot belong to any enclosure
+- for an open cell in an enclosure, it's open cell neighbors but be in the same enclosure, or there must be a wall on that neighbor 
+- a family of constraints that built up how we can define what exactly an enclosure is. Standard "flow" modeling in linear programming:
+  - flow conservation: one cells inflow must match it's outflow, save a budget of 1 for the cell itself that it takes up
+  - flow source: the source cell must have a total flow equal to the number of cells in the enclosure.
+    - Note: I just pick the horse with the lowest cell number to be the "source". That handles Love Birds where two horses are in one enclosure.
+  - flow bounds: only cells in an enclosure can distribute flow between their neighbors.
+    - This prevents flow from sneakily stretching across non-enclosed regions (through walls, over empty fields) to reach an isolated, enclosed pocket that might have lots of cherries or apples which would otherwise help raise the score.
+- the optimization objectives
+  - We want to maximize the score, and minimize having extra walls. We can ensure both are done by multiplying the score by a large number, then subtracting the number of uinplaced walls. If they are both on the same scale, I've observed some flip-flopping where the solution was 1 less than optimal. 
+  - If we are playing in Bitter Divorce, the two enclosures must have the same score
+
 ## Usage
+
+Claude helped out here building the pipes to reach the game, respect it while scraping, and collect games in a format compatible with what I decided on in the solver.
 
 Build a local archive of the site's puzzles (`uv run horse ...`). Global options go before the
 subcommand: `--data-dir DIR` (default `./data`), `--delay SECONDS` between site requests
