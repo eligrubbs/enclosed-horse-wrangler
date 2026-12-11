@@ -1,9 +1,9 @@
-"""`horse play --interactive`: solve on a worker thread while the main thread draws on the site."""
+"""`horse play --interactive`: a thinking dialog on the site while a worker solves, then the answer."""
 import math
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from horse.interactive.animator import Animator, Board
 from horse.interactive.buffer import Frame, FrameBuffer
@@ -31,12 +31,28 @@ def final_frame(solution: Solution, game: Game, cols: int, elapsed: float) -> Fr
     )
 
 
+class ThinkingBoard(Board, Protocol):
+    def show_thinking(self, text: str) -> None:
+        """Show a centred "solver is working" dialog."""
+
+    def hide_thinking(self) -> None:
+        """Remove that dialog."""
+
+
+def thinking_text(level: SiteLevel) -> str:
+    """Dialog text. `number` is the day (a bonus uses its daily's) or the week."""
+    if level.kind == "weekly":
+        return f"horse solver thinking: week {level.number}"
+    if level.kind == "bonus":
+        return f"horse solver thinking: day {level.number} bonus"
+    return f"horse solver thinking: day {level.number}"
+
+
 def _worker(game: Game, cols: int, time_limit: float, buffer: FrameBuffer,
             holder: list[Solution | None]) -> None:
     start = time.monotonic()
     try:
-        solution = solve(game, time_limit=time_limit, backend="highs",
-                         on_incumbent=buffer.on_incumbent(game.budget, cols))
+        solution = solve(game, time_limit=time_limit, backend="highs")
     except Exception as exc:  # the main thread must always be released
         buffer.finish(None, False, f"Solver failed: {exc}")
         return
@@ -45,6 +61,13 @@ def _worker(game: Game, cols: int, time_limit: float, buffer: FrameBuffer,
         return
     holder.append(solution)
     buffer.finish(final_frame(solution, game, cols, time.monotonic() - start), solution.optimal)
+
+
+def _hide_quietly(board: ThinkingBoard) -> None:
+    try:
+        board.hide_thinking()
+    except Exception:  # page may already be gone
+        pass
 
 
 def _wait_until_closed(page: Any, sleep: Callable[[float], None]) -> None:
@@ -56,24 +79,33 @@ def _wait_until_closed(page: Any, sleep: Callable[[float], None]) -> None:
 
 
 def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: float,
-                     interval: float = 1.0, leave_open: bool = True,
+                     leave_open: bool = True,
                      emit: Callable[[str], None] = print,
-                     open_board: Callable[..., Board] = open_level,
+                     open_board: Callable[..., ThinkingBoard] = open_level,
                      sleep: Callable[[float], None] = time.sleep) -> int:
-    """Show the solve live on the site's board. Never submits; the human presses Submit."""
+    """Show a thinking dialog while solving, then draw the final answer on the site's board.
+
+    Never submits; the human presses Submit.
+    """
     page = client.page
     board = open_board(page, level)
     cols = len(level.map.split("\n")[0])
     buffer = FrameBuffer()
     solutions: list[Solution | None] = []
-    threading.Thread(target=_worker, args=(game, cols, time_limit, buffer, solutions),
-                     daemon=True).start()
-    animator = Animator(board, buffer, game.budget, interval, sleep=sleep)
+    board.reset()
+    board.show_thinking(thinking_text(level))
+    thread = threading.Thread(target=_worker, args=(game, cols, time_limit, buffer, solutions),
+                              daemon=True)
+    thread.start()
     try:
-        animator.run()
+        while thread.is_alive():
+            thread.join(0.2)  # a timeout keeps Ctrl-C deliverable
     except KeyboardInterrupt:
-        animator.stop.set()
+        _hide_quietly(board)
         raise
+    board.hide_thinking()
+    # The buffer holds only the final answer, so the animator clears the board and draws it.
+    Animator(board, buffer, game.budget, interval=0, sleep=sleep).run()
 
     if not solutions:
         emit(buffer.message or "No solution found.")

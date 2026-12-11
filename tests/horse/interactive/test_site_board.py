@@ -1,7 +1,7 @@
 import pytest
 
 from horse.interactive.site_board import (
-    BANNER_ID, SiteBoard, cell_center, level_url, open_level)
+    BANNER_ID, THINKING_ID, SiteBoard, cell_center, level_url, open_level)
 from horse.scraper.translate import SiteLevel
 
 
@@ -88,6 +88,19 @@ def test_banner_text_is_an_argument():
     assert arg[0] == BANNER_ID and arg[1] == text
     assert "textContent" in js and "innerHTML" not in js
     assert "pointer-events:none" in js
+
+
+def test_thinking_text_is_an_argument():
+    page = FakePage([BOX])
+    text = "<img src=x onerror=alert(1)> 'quote'"
+    board = SiteBoard(page, 2, 2)
+    board.show_thinking(text)
+    board.hide_thinking()
+    js, arg = page.evals[0]
+    assert text not in js and arg[0] == THINKING_ID and arg[2] == text
+    assert "@keyframes" in js and "innerHTML" not in js and "pointer-events:none" in js
+    hide_js, hide_arg = page.evals[1]
+    assert hide_arg[0] == THINKING_ID and ".remove()" in hide_js
 
 
 def level(kind="daily", id="abc", map="..\n.H"):

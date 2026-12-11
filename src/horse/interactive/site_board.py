@@ -39,6 +39,42 @@ _BANNER_JS = """([id, text, colour]) => {
   el.style.background = colour;
 }"""
 
+THINKING_ID = "horse-thinking"
+THINKING_STYLE_ID = "horse-thinking-style"
+
+_THINKING_JS = """([id, styleId, text]) => {
+  if (!document.getElementById(styleId)) {
+    const style = document.createElement('style');
+    style.id = styleId;
+    style.textContent = '@keyframes horse-spin { to { transform: rotate(360deg); } }';
+    document.head.appendChild(style);
+  }
+  let el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = id;
+    el.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);'
+      + 'z-index:2147483647;pointer-events:none;padding:22px 32px;color:#fff;'
+      + 'background:rgba(20,24,32,0.88);border-radius:12px;text-align:center;'
+      + 'font:600 18px sans-serif;box-shadow:0 4px 24px rgba(0,0,0,0.5);';
+    const spinner = document.createElement('div');
+    spinner.style.cssText = 'width:36px;height:36px;margin:0 auto 14px;box-sizing:border-box;'
+      + 'border:4px solid rgba(255,255,255,0.25);border-top-color:#fff;border-radius:50%;'
+      + 'animation:horse-spin 0.9s linear infinite;';
+    const label = document.createElement('div');
+    el.appendChild(spinner);
+    el.appendChild(label);
+    document.body.appendChild(el);
+  }
+  el.lastChild.textContent = text;
+}"""
+
+_HIDE_THINKING_JS = """([id, styleId]) => {
+  for (const x of [document.getElementById(id), document.getElementById(styleId)]) {
+    if (x) x.remove();
+  }
+}"""
+
 _LOADED_JS = """(id) => !!window.__LEVEL__ && window.__LEVEL__.id === id
   && !!document.getElementById('game')"""
 
@@ -91,6 +127,13 @@ class SiteBoard:
     def show_banner(self, text: str, kind: str) -> None:
         colour = BANNER_COLOURS.get(kind, BANNER_COLOURS["progress"])
         self.page.evaluate(_BANNER_JS, [BANNER_ID, text, colour])
+
+    def show_thinking(self, text: str) -> None:
+        """Centre a dialog with a spinner over the page. Safe to call again with new text."""
+        self.page.evaluate(_THINKING_JS, [THINKING_ID, THINKING_STYLE_ID, text])
+
+    def hide_thinking(self) -> None:
+        self.page.evaluate(_HIDE_THINKING_JS, [THINKING_ID, THINKING_STYLE_ID])
 
 
 def open_level(page: Any, level: SiteLevel, timeout: float = 20.0,

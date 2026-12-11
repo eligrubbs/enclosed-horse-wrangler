@@ -7,6 +7,7 @@ import pytest
 from horse import cli
 from horse.interactive import play as play_mod
 from horse.scraper import commands
+from horse.scraper.translate import SiteLevel
 
 FIXTURES = Path(__file__).parents[1] / "scraper" / "fixtures"
 
@@ -22,8 +23,17 @@ class FakeBoard:
     def __init__(self):
         self.walls: set[int] = set()
         self.banners: list[tuple[str, str]] = []
+        self.events: list[str] = []
+
+    def show_thinking(self, text):
+        self.events.append("show")
+        self.thinking = text
+
+    def hide_thinking(self):
+        self.events.append("hide")
 
     def click(self, i):
+        self.events.append("click")
         self.walls ^= {i}
 
     def reset(self):
@@ -64,7 +74,6 @@ def _no_wait(fn):
     def wrapper(*a, **kw):
         kw.setdefault("sleep", lambda s: None)
         kw["leave_open"] = False
-        kw["interval"] = 0
         kw["open_board"] = play_mod.open_level
         return fn(*a, **kw)
     return wrapper
@@ -84,6 +93,11 @@ def test_interactive_draws_optimal_and_never_submits(board, capsys):
     assert len(board.walls) == 10
     assert not any(k == "error" for _, k in board.banners)
     assert "Optimal: yes" in capsys.readouterr().out
+    assert board.thinking == "horse solver thinking: day 1"
+    ev = board.events
+    assert ev.count("show") == 1 and ev.count("hide") == 1
+    assert ev.index("show") < ev.index("hide") < ev.index("click")
+    assert not any(k == "progress" for _, k in board.banners)
 
 
 def test_interactive_warns_when_score_differs(board):
@@ -109,6 +123,31 @@ def test_interactive_solver_exception(board, monkeypatch):
     client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
     assert code == 1 and client.calls == []
     assert board.banners[-1] == ("Solver failed: kaput", "error")
+    assert board.events == ["show", "hide"]
+
+
+def test_thinking_shown_before_solve_finishes(board, monkeypatch):
+    seen = []
+    real = play_mod.solve
+
+    def spy(*a, **kw):
+        seen.append(list(board.events))
+        assert "on_incumbent" not in kw and kw["backend"] == "highs"
+        return real(*a, **kw)
+    monkeypatch.setattr(play_mod, "solve", spy)
+    run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+    assert seen == [["show"]]
+
+
+@pytest.mark.parametrize("kind,number,text", [
+    ("daily", 7, "horse solver thinking: day 7"),
+    ("bonus", 7, "horse solver thinking: day 7 bonus"),
+    ("weekly", 21, "horse solver thinking: week 21"),
+])
+def test_thinking_text(kind, number, text):
+    level = SiteLevel(id="x", kind=kind, number=number, date="2026-01-01", name="n",
+                      creator="c", map="..", budget=1, bonus_type=None, optimal_score=None)
+    assert play_mod.thinking_text(level) == text
 
 
 def test_cli_interactive_is_headed(tmp_path, monkeypatch):
