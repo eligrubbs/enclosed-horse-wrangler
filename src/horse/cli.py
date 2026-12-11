@@ -46,6 +46,23 @@ def build_parser() -> argparse.ArgumentParser:
                    help="seconds per puzzle (default: 60)")
     p.add_argument("--limit", type=int, metavar="N", help="at most N puzzles per kind")
     p.set_defaults(func=_verify)
+
+    p = sub.add_parser("solve", help="solve a .horse file with our solver (offline)")
+    p.add_argument("file", type=Path, metavar="FILE.horse")
+    p.add_argument("--save", action="store_true", help="write FILE.horse.solution")
+    p.add_argument("--time-limit", type=float, default=60.0, metavar="S",
+                   help="solver time limit in seconds (default: 60)")
+    p.set_defaults(func=_solve)
+
+    p = sub.add_parser("play", help="solve a site puzzle and submit it if optimal")
+    p.add_argument("--date", type=_date, metavar="YYYY-MM-DD",
+                   help="puzzle date (default: today)")
+    p.add_argument("--bonus", action="store_true", help="play the day's bonus puzzle")
+    p.add_argument("--weekly", action="store_true", help="play the weekly puzzle")
+    p.add_argument("--dry-run", action="store_true", help="solve and show, but never submit")
+    p.add_argument("--time-limit", type=float, default=60.0, metavar="S",
+                   help="solver time limit in seconds (default: 60)")
+    p.set_defaults(func=_play)
     return parser
 
 
@@ -111,6 +128,23 @@ def _verify(args: argparse.Namespace, store: Store, log: Callable[[str], None]) 
     for line in summary.lines():
         print(line)
     return 1 if summary.failed else 0
+
+
+def _solve(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
+    return commands.solve_file(args.file, args.save, args.time_limit)
+
+
+def _play(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
+    try:
+        with SiteClient(store.profile_dir, delay=args.delay) as client:
+            return commands.play(client, args.date, args.bonus, args.weekly, args.dry_run,
+                                 args.time_limit)
+    except Blocked as exc:
+        print(f"Blocked by the site, giving up: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        return 130
 
 
 def main(argv: Sequence[str] | None = None) -> int:

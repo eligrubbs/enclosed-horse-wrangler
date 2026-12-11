@@ -55,6 +55,8 @@ horse fetch [--kind daily|weekly|bonus|all] [--since YYYY-MM-DD] [--limit N] [--
 horse translate [--kind daily|weekly|bonus|all]
 horse solutions [--kind daily|weekly|bonus|all] [--limit N] [--refresh]
 horse verify [--kind daily|weekly|bonus|all] [--mode regular|lovebirds|breakup|divorce] [--time-limit S] [--limit N]
+horse solve FILE.horse [--save] [--time-limit S]
+horse play [--date YYYY-MM-DD] [--bonus] [--weekly] [--dry-run] [--time-limit S]
 ```
 
 - `fetch` pages through the site's archive (read-only requests, one at a time) and stores each
@@ -72,3 +74,10 @@ horse verify [--kind daily|weekly|bonus|all] [--mode regular|lovebirds|breakup|d
 - `verify` works offline. It solves every puzzle that has a `.solution` and compares scores:
   `OK`, `MISMATCH`, `TIMEOUT` (time limit reached, default 60 s) or `NONE`. It exits non-zero
   on a MISMATCH or NONE and lists the 10 slowest puzzles.
+- `solve` works offline. It solves one `.horse` file and prints the grid with `X` on each wall,
+  the score, the per-area scores, walls used against the budget and whether the answer is proven
+  optimal. `--save` writes `FILE.horse.solution`. Exits 1 if there is no answer.
+- `play` fetches the puzzle for `--date` (default today; `--bonus` for its bonus, `--weekly` for the
+  weekly), translates and solves it, and submits the walls anonymously only if our score equals
+  the site's optimal score. `--dry-run` prints the grid, score and the walls (site indices) it
+  would submit, without submitting. Unsupported puzzles (e.g. Costly Walls) exit 1.

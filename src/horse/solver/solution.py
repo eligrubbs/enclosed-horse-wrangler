@@ -216,17 +216,21 @@ class Solution:
             )
         return solution
 
-    def save(self, path: Path, game: Game):
-        """Write this solution as a solution file that loads back to an equal solution."""
+    def grid_lines(self, game: Game) -> list[str]:
+        """The game's grid without its border, with `WALL_CHAR` on each placed wall."""
         w = game.width
         walls = set(self.walls)
-        lines = [
+        return [
             "".join(
                 self.WALL_CHAR if (r, c) in walls else Cell(game._cells[r * w + c]).char
                 for c in range(1, w - 1)
             )
             for r in range(1, game.height - 1)
         ]
+
+    def save(self, path: Path, game: Game):
+        """Write this solution as a solution file that loads back to an equal solution."""
+        lines = self.grid_lines(game)
         lines.append(f"Score: {self.score}")
         lines.extend(f"# {c}" if c else "#" for c in self.comments)
         Path(path).write_text("\n".join(lines) + "\n")

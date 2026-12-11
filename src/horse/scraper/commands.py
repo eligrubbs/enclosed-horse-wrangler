@@ -1,5 +1,6 @@
 """The `fetch` and `translate` commands as plain functions over a Store (and a client), so they
 can be tested with a fake client and no network."""
+import datetime
 import os
 import tempfile
 import time
@@ -10,10 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from horse.scraper.client import ApiError, Blocked
+from horse.scraper.client import ApiError, Blocked, NotFound
 from horse.scraper.store import KIND_KEY, Store
 from horse.scraper.translate import (
-    SiteLevel, UnsupportedLevel, decode_wall_data, site_index_to_cell, to_game_text,
+    SiteLevel, UnsupportedLevel, cell_to_site_index, decode_wall_data, site_index_to_cell,
+    to_game_text,
 )
 from horse.solver.game import Game, GameFileError
 from horse.solver.mode import GameMode
@@ -401,3 +403,120 @@ def verify(store: Store, kind: str = "all", mode: str | None = None, time_limit:
             summary.results.append(result)
             emit(f"{result.status:8} {secs:7.2f}s  {k}/{path.name} {result.detail}".rstrip())
     return summary
+
+
+# ---- solve and play
+
+def _atomic_save(solution: Solution, path: Path, game: Game) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        solution.save(tmp, game)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def describe(game: Game, solution: Solution, emit: Callable[[str], None] = print) -> None:
+    """Print the grid (X on walls), the score, per-area scores, walls used and optimality."""
+    for line in solution.grid_lines(game):
+        emit(line)
+    emit(f"Score: {solution.score}")
+    emit(f"Area scores: {', '.join(str(s) for s in solution.scores)}")
+    emit(f"Walls: {len(solution.walls)} of {game.budget}")
+    emit("Optimal: " + ("yes (proven)" if solution.optimal else "not proven (time limit reached)"))
+
+
+def solve_file(path: Path, save: bool = False, time_limit: float = 60.0,
+               emit: Callable[[str], None] = print) -> int:
+    """Solve a `.horse` file and print the answer. Returns the exit code."""
+    path = Path(path)
+    try:
+        game = Game(path)
+    except (OSError, GameFileError) as exc:
+        print(f"Cannot load {path}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        solution = solve(game, time_limit=time_limit)
+    except SolverError as exc:
+        print(f"Solver failed: {exc}", file=sys.stderr)
+        return 1
+    if solution is None:
+        print("No enclosure found.", file=sys.stderr)
+        return 1
+    describe(game, solution, emit)
+    if save:
+        target = solution_path(path)
+        _atomic_save(solution, target, game)
+        emit(f"Saved {target}")
+    return 0
+
+
+class PlayClient(Protocol):
+    def daily(self, date: str) -> dict: ...
+    def weekly(self, date: str) -> dict: ...
+    def bonus(self, daily_id: str) -> dict: ...
+    def submit(self, level_id: str, walls: list[int]) -> dict: ...
+
+
+def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekly: bool = False,
+         dry_run: bool = False, time_limit: float = 60.0,
+         emit: Callable[[str], None] = print) -> int:
+    """Fetch a puzzle, solve it, and submit only if we match the site's optimal score."""
+    def fail(msg: str) -> int:
+        print(msg, file=sys.stderr)
+        return 1
+
+    if bonus and weekly:
+        return fail("--bonus and --weekly can't be used together.")
+    date = date or datetime.date.today().isoformat()
+    try:
+        if weekly:
+            level = SiteLevel.from_json(client.weekly(date), "weekly")
+        else:
+            daily = SiteLevel.from_json(client.daily(date), "daily")
+            level = daily
+            if bonus:
+                level = SiteLevel.from_json(client.bonus(daily.id), "bonus", parent=daily)
+    except NotFound:
+        return fail(f"No {'bonus ' if bonus else 'weekly ' if weekly else ''}puzzle found for {date}.")
+    except ApiError as exc:
+        return fail(f"Site error: {exc}")
+    emit(f"{level.kind} #{level.number} {level.date} {level.name!r} (id {level.id}), "
+         f"budget {level.budget}, site optimal {level.optimal_score}")
+
+    try:
+        text = to_game_text(level)
+    except UnsupportedLevel as exc:
+        return fail(f"Unsupported puzzle, not solving: {exc.reason}")
+    with tempfile.TemporaryDirectory() as tmp:
+        game_file = Path(tmp) / "level.horse"
+        game_file.write_text(text)
+        try:
+            game = Game(game_file)
+        except GameFileError as exc:
+            return fail(f"Translated game is invalid: {exc}")
+    try:
+        solution = solve(game, time_limit=time_limit)
+    except SolverError as exc:
+        return fail(f"Solver failed: {exc}")
+    if solution is None:
+        return fail("No enclosure found.")
+    describe(game, solution, emit)
+
+    if level.optimal_score is None:
+        return fail("The site gave no optimal score; refusing to submit.")
+    if solution.score != level.optimal_score:
+        return fail(f"Our score {solution.score} differs from the site's optimal "
+                    f"{level.optimal_score}; refusing to submit.")
+    cols = len(level.map.split("\n")[0])
+    walls = sorted(cell_to_site_index(cell, cols) for cell in solution.walls)
+    if dry_run:
+        emit(f"Dry run, not submitting. Walls to submit: {walls}")
+        return 0
+    try:
+        result = client.submit(level.id, walls)
+    except ApiError as exc:
+        return fail(f"Submit failed: {exc}")
+    emit(f"Submitted. Score: {result.get('score')}, rank: {result.get('rank')}, "
+         f"percentile: {result.get('percentile')}")
+    return 0
