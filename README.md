@@ -1,8 +1,6 @@
 # enclosed-horse-wrangler
 
-I was tired being only 1 or 2 points off the optimal solution on the daily [enclose.horse](https://enclose.horse) puzzle. "Ther
-
-A solver for the https://enclose.horse web game.
+I was tired being only 1 or 2 points off the optimal solution on the daily [enclose.horse](https://enclose.horse) puzzle. So I wrote a little solver for it.
 
 <table>
   <tr>
