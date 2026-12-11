@@ -1,54 +1,13 @@
 """Solving the game."""
 
-from collections import deque
-from dataclasses import dataclass
-
 import pulp as pl
 
 from horse.solver.game import Game
-
-
-@dataclass(frozen=True)
-class Solution:
-    """An enclosure, in padded (row, col): add 1 to each to compare with the game file."""
-
-    walls: tuple[tuple[int, int], ...]
-    areas: tuple[frozenset[tuple[int, int]], ...]
-    """One per enclosure, in horse order (top-left horse first). Lovebirds has one."""
-    scores: tuple[int, ...]
-    """Score of each area, same order."""
-    optimal: bool
-    """False if the solver stopped at its time limit with a good, but unproven, answer."""
-
-    @property
-    def enclosed(self) -> frozenset[tuple[int, int]]:
-        """Every enclosed cell, all areas together."""
-        return frozenset().union(*self.areas)
-
-    @property
-    def score(self) -> int:
-        """The game's score: the sum over areas (a shared area counts once)."""
-        return sum(self.scores)
+from horse.solver.solution import Solution, flood_fill
 
 
 class SolverError(RuntimeError):
     """The solver failed in a way that is not 'no enclosure exists'."""
-
-
-def flood_fill(game: Game, horse: int, walls: set[int]) -> set[int] | None:
-    """Cells the horse can reach given extra walls, or None if it reaches the border."""
-    seen = {horse}
-    queue = deque(seen)
-    while queue:
-        p = queue.popleft()
-        for q in game._neighbours(p):
-            if q in seen or q in walls:
-                continue
-            if game._is_border(q):
-                return None
-            seen.add(q)
-            queue.append(q)
-    return seen
 
 
 def solve(
