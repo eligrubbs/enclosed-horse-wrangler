@@ -105,6 +105,9 @@ without any prior hover. Touch events are handled too.
   Checked after every click, drag, undo, reset, `c`.
 - DOM fallbacks: `#wallsUsed` (remaining), `#wallsBudget`, `#areaValuePlay` (score, `N/A` = not enclosed).
   So walls placed = `budget - Number(wallsUsed)`.
+- `#areaValuePlay` is not the submitted score in two-area modes. On the Divorce bonus `hoYTMb`
+  (optimal 60 = 30 + 30) it showed 30, apparently one area's score. Compare against the API's
+  `optimalScore`, not this text.
 
 ## Submit (not pressed)
 
