@@ -1,6 +1,6 @@
 """The enclose.horse board in a Playwright page: click cells, read walls, show a banner."""
 import time
-from typing import Any
+from typing import Any, Callable
 
 from horse.scraper.translate import SITE_URL, SiteLevel
 
@@ -18,8 +18,8 @@ BANNER_COLOURS = {
     "error": "#c53030",
 }
 
-_WALLS_JS = """() => {
-  const id = window.__LEVEL__.id;
+_WALLS_JS = """(levelId) => {
+  const id = levelId || window.__LEVEL__.id;
   const all = JSON.parse(localStorage.getItem('enclose_progress') || '{}');
   return (all[id] || {walls: []}).walls;
 }"""
@@ -78,6 +78,19 @@ _HIDE_THINKING_JS = """([id, styleId]) => {
 _LOADED_JS = """(id) => !!window.__LEVEL__ && window.__LEVEL__.id === id
   && !!document.getElementById('game')"""
 
+_SUBMITTED_JS = """(id) => {
+  try { return id in JSON.parse(localStorage.getItem('enclose_submissions') || '{}'); }
+  catch (e) { return false; }
+}"""
+
+_BONUS_ACTIVE_JS = """() => {
+  const h1 = document.querySelector('h1');
+  return !!document.getElementById('game') && !!h1 && /^How to Play\\s+-/.test(h1.textContent);
+}"""
+
+_UNICORN_BUTTON = "#playButtons canvas >> nth=-1"
+_BONUS_INTRO_GO = "#bonusGoBtnWrap canvas"
+
 _OVERLAYS = ("#welcomeOverlay", "#weeklyIntroOverlay")
 
 
@@ -91,13 +104,31 @@ def cell_center(box: dict, rows: int, cols: int, site_index: int) -> tuple[float
 
 
 def level_url(level: SiteLevel) -> str:
-    """Every kind opens at `/play/<id>`; weeklies were checked live too."""
+    """The page the site itself would show. Only there does Results show the histogram.
+
+    Daily `/play/<date>`, weekly `/weekly/<date>`, bonus the parent daily's `/play/<date>`
+    (the bonus is switched to in-page). `/play/<id>` loads a plain level with a bare
+    leaderboard, so it is only the fallback for a locked bonus: see `bonus_fallback_url`.
+    """
+    if level.kind == "weekly":
+        return f"{SITE_URL}/weekly/{level.date}"
+    return f"{SITE_URL}/play/{level.date}"
+
+
+def bonus_fallback_url(level: SiteLevel) -> str:
     return f"{SITE_URL}/play/{level.id}"
 
 
+def _needs_switch(level: SiteLevel) -> bool:
+    return level.kind == "bonus" and level.parent_id is not None
+
+
 class SiteBoard:
-    def __init__(self, page: Any, rows: int, cols: int):
+    def __init__(self, page: Any, rows: int, cols: int, level_id: str | None = None):
         self.page = page
+        self.level_id = level_id
+        """Id the walls are saved under: the played level's, which for a bonus is not
+        `window.__LEVEL__.id` (that stays the daily's). None means use `__LEVEL__.id`."""
         self.rows = rows
         self.cols = cols
 
@@ -133,7 +164,7 @@ class SiteBoard:
 
     def read_walls(self) -> set[int] | None:
         try:
-            walls = self.page.evaluate(_WALLS_JS)
+            walls = self.page.evaluate(_WALLS_JS, self.level_id)
             return {int(w) for w in walls}
         except Exception:
             return None
@@ -150,28 +181,67 @@ class SiteBoard:
         self.page.evaluate(_HIDE_THINKING_JS, [THINKING_ID, THINKING_STYLE_ID])
 
 
-def open_level(page: Any, level: SiteLevel, timeout: float = 20.0,
-               settle: float = 1.5) -> SiteBoard:
-    """Load the level's page, clear modals, wait for the board and return it."""
-    page.add_init_script(
-        f"try {{ localStorage.setItem('{SEEN_HELP_KEY}', '1');"
-        f" localStorage.setItem('{WEEKLY_INTRO_KEY}', '1'); }} catch (e) {{}}")
-    page.goto(level_url(level), wait_until="domcontentloaded")
+def _wait_loaded(page: Any, expected_id: str, url: str, timeout: float) -> None:
     try:
-        page.wait_for_function(_LOADED_JS, arg=level.id, timeout=timeout * 1000)
+        page.wait_for_function(_LOADED_JS, arg=expected_id, timeout=timeout * 1000)
     except Exception as e:
         loaded = None
         try:
             loaded = page.evaluate("() => window.__LEVEL__ && window.__LEVEL__.id")
         except Exception:
             pass
-        if loaded and loaded != level.id:
-            raise RuntimeError(
-                f"Opened level {loaded!r}, expected {level.id!r} ({level_url(level)}).") from e
-        raise RuntimeError(f"Level {level.id!r} did not load in {timeout:g}s.") from e
+        if loaded and loaded != expected_id:
+            raise RuntimeError(f"Opened level {loaded!r}, expected {expected_id!r} ({url}).") from e
+        raise RuntimeError(f"Level {expected_id!r} did not load in {timeout:g}s.") from e
+
+
+def _switch_to_bonus(page: Any, level: SiteLevel, timeout: float) -> None:
+    """Press the pink unicorn button, wait for the bonus to be active, close its intro.
+
+    The site marks an active bonus by retitling the page's `h1` "How to Play - <label>". Pressed
+    before the page has settled, the button reloads the page as `?bonus=1` instead, and the
+    bonus is then opened by that load; waiting for the `h1` covers both.
+    """
+    page.click(_UNICORN_BUTTON)
+    try:
+        page.wait_for_function(_BONUS_ACTIVE_JS, timeout=timeout * 1000)
+    except Exception as e:
+        raise RuntimeError(f"The bonus {level.id!r} did not open after pressing the unicorn "
+                           "button.") from e
+    if page.locator(_BONUS_INTRO_GO).count():
+        page.click(_BONUS_INTRO_GO)
+
+
+def open_level(page: Any, level: SiteLevel, timeout: float = 20.0, settle: float = 1.5,
+               warn: Callable[[str], None] = print) -> SiteBoard:
+    """Load the level's page the way the site does, clear modals, wait for the board.
+
+    A bonus is opened on its daily's page and switched to with the unicorn button, which the
+    site only enables once the daily is submitted. If it is not, open `/play/<bonusId>` and warn:
+    that page works for solving, but its Results is only the leaderboard.
+    """
+    page.add_init_script(
+        f"try {{ localStorage.setItem('{SEEN_HELP_KEY}', '1');"
+        f" localStorage.setItem('{WEEKLY_INTRO_KEY}', '1'); }} catch (e) {{}}")
+    switch = _needs_switch(level)
+    url = level_url(level) if level.kind != "bonus" or switch else bonus_fallback_url(level)
+    page_id = level.parent_id if switch else level.id
+    page.goto(url, wait_until="domcontentloaded")
+    _wait_loaded(page, page_id, url, timeout)
+    if switch and not page.evaluate(_SUBMITTED_JS, level.parent_id):
+        url = bonus_fallback_url(level)
+        warn(f"The daily {level.parent_id!r} is not submitted, so its bonus is locked. "
+             f"Opening {url} instead; Results there shows only the leaderboard, not the "
+             "histogram.")
+        page.goto(url, wait_until="domcontentloaded")
+        _wait_loaded(page, level.id, url, timeout)
+        switch = False
     for sel in _OVERLAYS:
         if page.locator(sel).count():
             page.click(f"{sel} canvas")
     time.sleep(settle)
+    if switch:
+        _switch_to_bonus(page, level, timeout)
+        time.sleep(settle)
     rows = level.map.split("\n")
-    return SiteBoard(page, len(rows), len(rows[0]))
+    return SiteBoard(page, len(rows), len(rows[0]), level.id)

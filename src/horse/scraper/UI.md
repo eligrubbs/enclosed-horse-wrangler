@@ -7,11 +7,30 @@ minified bundle, so some answers below come from reading that code and were then
 ## URLs and "board is loaded"
 
 - Today's daily: `/` (also `/play/<YYYY-MM-DD>`, e.g. `/play/2026-12-11`; the URL stays `/` for today).
-- Any level by id: `/play/<levelId>`. This works for a **bonus** too, e.g. `/play/sfvOD1` (the 2026-12-11
-  bonus, "Bonus Round"). The bonus id comes from the API (`bonusId` in `__DAILY_LEVELS__` / `/daily/{date}`).
-- Weekly: `/weekly` (past ones: `/weekly/<YYYY-MM-DD>`).
-- `/?bonus=1` did NOT open the bonus: it still loaded the main daily. The site only moves you to the bonus
-  after the main puzzle was submitted. Use `/play/<bonusId>`.
+- **Open puzzles the way the site does.** `/play/<date>` gives `__LEVEL__.isDaily` and `/weekly/<date>` gives
+  `__LEVEL__.isWeekly` (past ones included; `/weekly` is the current week). Only then does Results show the full
+  card (tier label such as "PERFECT!", `#histSvg` score histogram, Share, View Optimal, "Up next"). The site's
+  `show()` takes that branch only for an official daily/weekly with a day number.
+  Checked 2026-12-11: `/play/2026-12-11` (BgFRfL) and `/play/2026-12-01` (JUhJnq) -> `isDaily: true`;
+  `/weekly` and `/weekly/2026-12-09` (p8jU9o) -> `isWeekly: true`. Results on submitted BgFRfL showed `#histSvg`.
+- `/play/<levelId>` loads the level as a plain level (`isDaily`/`isWeekly` unset): the board works, but Results is
+  only a "Leaderboard" card. It is the fallback for a locked bonus, e.g. `/play/sfvOD1`.
+- **Bonus round** is played inside its daily's page, not on its own URL. The bonus id comes from the API
+  (`bonusId` in `__DAILY_LEVELS__` / `/daily/{date}`; `/daily/bonus/<dailyId>` returns the bonus level).
+  - Once the daily is in `enclose_submissions`, the pink unicorn button (the last canvas in `#playButtons`; the
+    2nd and 3rd are zero-size placeholders on that page) switches the board in-page. If the daily is not
+    submitted the button does nothing useful: the bonus is locked.
+  - `window.__LEVEL__` stays the **daily's** (`BgFRfL`), the URL stays `/play/<date>`.
+  - Signals the bonus is active: the page `h1` changes from "How to Play enclose.horse" to
+    "How to Play - Lovebirds" (`How to Play - <label>`), `#wallsBudget` becomes the bonus budget (16 vs 14),
+    the unicorn button becomes a back arrow, "Results" becomes "Submit" until the bonus is submitted, and a
+    "<Label> Round" intro modal appears (`#bonusGoBtnWrap canvas` = "Let's Go!") the first time.
+  - Bonus walls are saved in `enclose_progress` under the **bonus id** (`sfvOD1`), not the daily's. The entry
+    is created on the switch. So `read_walls` must key by the level being played.
+  - Pressed before the page has settled, the button reloads the page as `/play/<date>?bonus=1` instead, and
+    the bonus then opens by that load. (Opening `/?bonus=1` directly just shows the daily.)
+  - The bonus's Results card (`isBonusRound`) could not be checked: the only submitted levels in the probe
+    profile were dailies (BgFRfL, and hmSdF4 which is the 2026-12-09 daily, not a bonus).
 - Loaded when `canvas#game` exists **and** `window.__LEVEL__` is set. Both were ready by the time
   `domcontentloaded` + `wait_for_selector("canvas#game")` returned, but wait ~1-3 s more before clicking: the
   app builds the board after the first frame.

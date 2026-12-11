@@ -108,9 +108,94 @@ def level(kind="daily", id="abc", map="..\n.H"):
                      map=map, budget=3, bonus_type=None, optimal_score=None)
 
 
-@pytest.mark.parametrize("kind", ["daily", "bonus", "weekly"])
-def test_level_url(kind):
-    assert level_url(level(kind)) == "https://enclose.horse/play/abc"
+def bonus(parent_id="par"):
+    lv = level("bonus", id="bon")
+    return SiteLevel(**{**lv.__dict__, "parent_id": parent_id})
+
+
+def test_level_url_per_kind():
+    assert level_url(level("daily")) == "https://enclose.horse/play/2026-01-01"
+    assert level_url(level("weekly")) == "https://enclose.horse/weekly/2026-01-01"
+    # a bonus lives on its parent daily's page (the bonus carries the daily's date)
+    assert level_url(bonus()) == "https://enclose.horse/play/2026-01-01"
+
+
+class _Loc:
+    def __init__(self, page, sel):
+        self.page, self.sel = page, sel
+
+    def count(self):
+        return self.page.counts.get(self.sel, 0)
+
+
+class FlowPage:
+    """Just enough page for open_level: records navigation, clicks and evaluations."""
+
+    def __init__(self, loaded_id, submitted=True, loaded_after=None, counts=None):
+        self.loaded_id, self.submitted = loaded_id, submitted
+        self.loaded_after = loaded_after
+        self.counts = counts or {}
+        self.log = []
+
+    def add_init_script(self, s): pass
+
+    def goto(self, url, wait_until):
+        self.log.append(("goto", url))
+        if self.loaded_after and len(self.log) > 1:
+            self.loaded_id = self.loaded_after
+
+    def wait_for_function(self, js, arg=None, timeout=None):
+        self.log.append(("wait", arg if arg is not None else "bonus-active"))
+        if "__LEVEL__" in js and arg != self.loaded_id:
+            raise TimeoutError()
+
+    def evaluate(self, js, arg=None):
+        if "enclose_submissions" in js:
+            return self.submitted
+        return self.loaded_id
+
+    def locator(self, sel): return _Loc(self, sel)
+
+    def click(self, sel): self.log.append(("click", sel))
+
+
+def test_open_bonus_switches_with_unicorn():
+    page = FlowPage("par")
+    board = open_level(page, bonus(), settle=0)
+    assert page.log == [("goto", "https://enclose.horse/play/2026-01-01"), ("wait", "par"),
+                        ("click", "#playButtons canvas >> nth=-1"), ("wait", "bonus-active")]
+    assert board.level_id == "bon"
+
+
+def test_open_bonus_closes_intro():
+    page = FlowPage("par", counts={"#bonusGoBtnWrap canvas": 1})
+    open_level(page, bonus(), settle=0)
+    assert page.log[-1] == ("click", "#bonusGoBtnWrap canvas")
+
+
+def test_open_bonus_locked_falls_back_with_warning():
+    page = FlowPage("par", submitted=False, loaded_after="bon")
+    warnings = []
+    board = open_level(page, bonus(), settle=0, warn=warnings.append)
+    assert [e for e in page.log if e[0] in ("goto", "click")] == [
+        ("goto", "https://enclose.horse/play/2026-01-01"), ("goto", "https://enclose.horse/play/bon")]
+    assert len(warnings) == 1 and "leaderboard" in warnings[0] and "par" in warnings[0]
+    assert board.level_id == "bon"
+
+
+def test_open_daily_and_weekly_use_their_own_ids():
+    for kind, url in (("daily", "https://enclose.horse/play/2026-01-01"),
+                      ("weekly", "https://enclose.horse/weekly/2026-01-01")):
+        page = FlowPage("abc")
+        board = open_level(page, level(kind), settle=0)
+        assert page.log == [("goto", url), ("wait", "abc")] and board.level_id == "abc"
+
+
+def test_read_walls_keyed_by_played_level():
+    page = FakePage([BOX], eval_result=[1])
+    SiteBoard(page, 2, 2, "bon").read_walls()
+    assert page.evals[0][1] == "bon"
+    assert "levelId || window.__LEVEL__.id" in page.evals[0][0]
 
 
 def test_open_level_wrong_id():
