@@ -1,6 +1,8 @@
 """Tests for the argparse wiring in horse.cli."""
 import pytest
 
+from horse.scraper.store import Store
+
 from horse import cli
 from horse.scraper import commands
 from tests.horse.scraper.test_commands import FakeClient, dailies
@@ -70,3 +72,45 @@ def test_fetch_ctrl_c_exits_130(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "SiteClient", Ctx)
     assert cli.main(["--data-dir", str(tmp_path), "fetch"]) == 130
+
+
+def test_solutions_and_verify_parse():
+    args = cli.build_parser().parse_args(["solutions", "--kind", "weekly", "--limit", "3",
+                                          "--refresh"])
+    assert (args.kind, args.limit, args.refresh) == ("weekly", 3, True)
+    args = cli.build_parser().parse_args(["verify", "--mode", "divorce", "--time-limit", "5"])
+    assert (args.kind, args.mode, args.time_limit, args.limit) == ("all", "divorce", 5.0, None)
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["verify", "--mode", "x"])
+
+
+def _patch_client(monkeypatch, fake):
+    class Ctx:
+        def __init__(self, *a, **kw):
+            pass
+        def __enter__(self):
+            return fake
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(cli, "SiteClient", Ctx)
+
+
+def test_solutions_cli_exit_codes(tmp_path, monkeypatch, capsys):
+    from tests.horse.scraper.test_commands import SolutionClient, stored_daily
+    store = Store(tmp_path)
+    stored_daily(store)
+    fake = SolutionClient({}, {})
+    _patch_client(monkeypatch, fake)
+    assert cli.main(["--data-dir", str(tmp_path), "solutions"]) == 0
+    assert "1 no optimal submission" in capsys.readouterr().out
+    fake.failing = {"d0001"}
+    assert cli.main(["--data-dir", str(tmp_path), "solutions"]) == 1
+    fake.blocked = True
+    fake.failing = set()
+    assert cli.main(["--data-dir", str(tmp_path), "solutions"]) == 2
+
+
+def test_verify_cli_empty_store(tmp_path, capsys):
+    assert cli.main(["--data-dir", str(tmp_path), "verify"]) == 0
+    assert "OK: 0, MISMATCH: 0" in capsys.readouterr().out

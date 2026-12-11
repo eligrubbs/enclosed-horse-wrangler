@@ -234,3 +234,11 @@ def test_solver_matches_optimal_score(name, tmp_path):
     solution = solve(game_from(lv, tmp_path))
     assert solution is not None
     assert solution.score == lv.optimal_score
+
+
+def test_decode_wall_data_with_trimmed_trailing_zeros():
+    # 17x17 = 289 bits = 37 bytes = 50 characters; the site sent 49 (trailing "A" left out).
+    full = "BQgAAAAASAAIAAAAAACAAEAAAgAAAEAAQABABEAAAAAAAAAAA"[:48] + "AA"
+    from horse.scraper.translate import decode_wall_data
+    assert decode_wall_data(full[:49], 17, 17) == decode_wall_data(full, 17, 17)
+    assert decode_wall_data("AAgA", 3, 8) == [12]

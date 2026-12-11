@@ -190,7 +190,11 @@ def game_filename(level: SiteLevel) -> str:
 
 def decode_wall_data(b64: str, rows: int, cols: int) -> list[int]:
     """Site indices of the walls in a submission's `wallData` (row-major bitmask, high bit first)."""
-    raw = base64.b64decode(b64)
+    # The site can leave out trailing all-zero base64 characters (and the `=` padding), so pad
+    # the text back to the length the grid needs before decoding.
+    nbytes = (rows * cols + 7) // 8
+    b64 = b64.rstrip("=").ljust(-(-nbytes * 4 // 3), "A")
+    raw = base64.b64decode(b64 + "=" * (-len(b64) % 4))
     return [i for i in range(rows * cols) if raw[i // 8] >> (7 - i % 8) & 1]
 
 

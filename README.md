@@ -53,6 +53,8 @@ subcommand: `--data-dir DIR` (default `./data`), `--delay SECONDS` between site 
 ```
 horse fetch [--kind daily|weekly|bonus|all] [--since YYYY-MM-DD] [--limit N] [--refresh]
 horse translate [--kind daily|weekly|bonus|all]
+horse solutions [--kind daily|weekly|bonus|all] [--limit N] [--refresh]
+horse verify [--kind daily|weekly|bonus|all] [--mode regular|lovebirds|breakup|divorce] [--time-limit S] [--limit N]
 ```
 
 - `fetch` pages through the site's archive (read-only requests, one at a time) and stores each
@@ -62,3 +64,11 @@ horse translate [--kind daily|weekly|bonus|all]
 - `translate` works offline. It writes a `.horse` file per supported puzzle to
   `data/games/{daily,bonus,weekly}/`, and lists the puzzles it can't translate (Costly Walls,
   Lava Gates, bad data) in `data/skipped.txt`. Running it again changes nothing.
+- `solutions` takes, for each `.horse` file without a `.solution`, the first leaderboard entry
+  that reaches the optimal score, downloads that submission (read-only GETs, cached in
+  `data/raw/submissions/`) and saves it as `x.horse.solution`. A puzzle with no optimal entry is
+  reported and skipped. If the walls don't score the site's optimal score under our rules, it is
+  reported as a scoring disagreement and the command exits non-zero. Resumable.
+- `verify` works offline. It solves every puzzle that has a `.solution` and compares scores:
+  `OK`, `MISMATCH`, `TIMEOUT` (time limit reached, default 60 s) or `NONE`. It exits non-zero
+  on a MISMATCH or NONE and lists the 10 slowest puzzles.

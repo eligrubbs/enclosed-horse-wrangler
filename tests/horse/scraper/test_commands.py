@@ -190,3 +190,238 @@ def test_translate_kind_filter(store):
     fill_for_translate(store)
     s = commands.translate(store, "weekly", log=quiet)
     assert s.written == 1 and not (store.games_dir / "daily").exists()
+
+
+# ---- solutions and verify
+
+import base64
+import json
+from pathlib import Path
+
+from horse.solver.game import Game
+from horse.solver.solution import Solution
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def wall_data(indices, total) -> str:
+    raw = bytearray((total + 7) // 8)
+    for i in indices:
+        raw[i // 8] |= 1 << (7 - i % 8)
+    return base64.b64encode(bytes(raw)).decode()
+
+
+class SolutionClient:
+    """Serves stats and submissions; counts GETs."""
+
+    def __init__(self, boards: dict[str, list[dict]], subs: dict[int, dict]):
+        self.boards, self.subs = boards, subs
+        self.calls: list[tuple[str, object]] = []
+        self.failing: set[str] = set()
+        self.blocked = False
+
+    def stats(self, level_id):
+        self.calls.append(("stats", level_id))
+        if self.blocked:
+            raise Blocked(403, "no")
+        if level_id in self.failing:
+            raise ApiError(500, "boom")
+        return {"levelId": level_id, "leaderboard": self.boards.get(level_id, [])}
+
+    def submission(self, sub_id):
+        self.calls.append(("submission", sub_id))
+        return self.subs[sub_id]
+
+
+def entry(sub_id, score, name="p", rank=1):
+    return {"id": sub_id, "rank": rank, "playerName": name, "score": score}
+
+
+def stored_daily(store, n=1, **kw):
+    """One tiny stored daily, translated; its empty-walls score is its optimal score."""
+    raw = item(n, **kw)
+    store.save_raw(raw["id"], raw, "daily")
+    commands.translate(store, "daily", log=quiet)
+    game_path = next((store.games_dir / "daily").glob(f"{n:04d}_*.horse"))
+    score = Solution.from_walls(Game(game_path), []).score
+    return raw, score
+
+
+def test_solutions_picks_first_optimal_entry(store):
+    raw, score = stored_daily(store)
+    subs = {7: {"id": 7, "wallData": wall_data([], 20), "playerName": "a"},
+            8: {"id": 8, "wallData": wall_data([], 20), "playerName": "b"}}
+    client = SolutionClient({raw["id"]: [entry(6, score + 1, "x", 1), entry(7, score, "a", 2),
+                                         entry(8, score, "b", 3)]}, subs)
+    # optimalScore of the item is 5; make it match the walls-free score
+    raw["optimalScore"] = score
+    store.save_raw(raw["id"], raw, "daily")
+    s = commands.solutions(store, client, today="2026-02-01", log=quiet)
+    assert s.saved["daily"] == 1 and not s.failed
+    assert [c for c in client.calls if c[0] == "submission"] == [("submission", 7)]
+    assert store.has_submission(7)
+    path = next((store.games_dir / "daily").glob("*.solution"))
+    loaded = Solution.load(path, Game(path.with_suffix("")))
+    assert loaded.score == score
+    assert loaded.comments == ("source submission: 7", "player: a", "leaderboard rank: 2",
+                               "fetched: 2026-02-01")
+    # no temporary file left behind
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_solutions_no_optimal_entry(store, capsys):
+    raw, score = stored_daily(store)
+    client = SolutionClient({raw["id"]: [entry(6, 1)]}, {})
+    s = commands.solutions(store, client, log=quiet)
+    assert s.no_optimal["daily"] == 1 and not s.failed
+    assert not list((store.games_dir / "daily").glob("*.solution"))
+    assert "no optimal submission" in capsys.readouterr().err
+
+
+def test_solutions_is_idempotent_and_refresh(store):
+    raw, score = stored_daily(store)
+    raw["optimalScore"] = score
+    store.save_raw(raw["id"], raw, "daily")
+    client = SolutionClient({raw["id"]: [entry(7, score)]},
+                            {7: {"id": 7, "wallData": wall_data([], 20)}})
+    commands.solutions(store, client, log=quiet)
+    n = len(client.calls)
+    s = commands.solutions(store, client, log=quiet)
+    assert s.present["daily"] == 1 and len(client.calls) == n
+    s = commands.solutions(store, client, refresh=True, log=quiet)
+    assert s.saved["daily"] == 1
+    # the stored submission is reused: one more stats call, no more submission calls
+    assert [c[0] for c in client.calls] == ["stats", "submission", "stats"]
+
+
+def test_solutions_scoring_disagreement(store, capsys):
+    raw, score = stored_daily(store)
+    raw["optimalScore"] = score + 10
+    store.save_raw(raw["id"], raw, "daily")
+    client = SolutionClient({raw["id"]: [entry(7, score + 10)]},
+                            {7: {"id": 7, "wallData": wall_data([], 20)}})
+    s = commands.solutions(store, client, log=quiet)
+    assert s.disagreements["daily"] == 1 and s.failed
+    assert f"expected {score + 10}, got {score}" in capsys.readouterr().err
+    assert not list((store.games_dir / "daily").glob("*.solution"))
+
+
+def test_solutions_invalid_walls_are_a_disagreement(store, capsys):
+    raw, score = stored_daily(store)
+    # a wall on the horse's own cell (row 1, col 2) is not allowed
+    client = SolutionClient({raw["id"]: [entry(7, 5)]},
+                            {7: {"id": 7, "wallData": wall_data([7], 20)}})
+    s = commands.solutions(store, client, log=quiet)
+    assert s.disagreements["daily"] == 1
+    assert "got invalid" in capsys.readouterr().err
+
+
+def test_solutions_api_error_counted_blocked_propagates(store):
+    for n in (1, 2):
+        stored_daily(store, n)
+    client = SolutionClient({}, {})
+    client.failing = {"d0001"}
+    s = commands.solutions(store, client, log=quiet)
+    assert s.errors["daily"] == 1 and s.no_optimal["daily"] == 1 and s.failed
+    client.blocked = True
+    with pytest.raises(Blocked):
+        commands.solutions(store, client, refresh=True, log=quiet)
+
+
+def test_solutions_limit_and_kind(store):
+    for n in (1, 2, 3):
+        stored_daily(store, n)
+    client = SolutionClient({}, {})
+    commands.solutions(store, client, "weekly", log=quiet)
+    assert client.calls == []
+    commands.solutions(store, client, "daily", limit=2, log=quiet)
+    assert len(client.calls) == 2
+
+
+def test_solutions_real_day_one(store):
+    raw = json.loads((FIXTURES / "daily_0001.json").read_text())
+    sub = json.loads((FIXTURES / "submission_13.json").read_text())
+    store.save_raw(raw["id"], raw, "daily")
+    commands.translate(store, "daily", log=quiet)
+    client = SolutionClient({raw["id"]: [entry(5, 60, "low"), entry(13, 68, "jiratickets", 2)]},
+                            {13: sub})
+    s = commands.solutions(store, client, today="2026-12-10", log=quiet)
+    assert s.saved["daily"] == 1 and not s.failed
+    path = next((store.games_dir / "daily").glob("*.solution"))
+    assert Solution.load(path, Game(path.with_suffix(""))).score == 68
+    assert "# player: jiratickets" in path.read_text()
+
+
+def test_verify_ok_and_mismatch(store, tmp_path):
+    games = store.games_dir / "daily"
+    games.mkdir(parents=True)
+    src = Path(__file__).parents[1] / "solver" / "games" / "solver" / "rock_enclosure.horse"
+    for name in ("a.horse", "b.horse"):
+        (games / name).write_text(src.read_text())
+    game = Game(games / "a.horse")
+    from horse.solver.solver import solve
+    best = solve(game)
+    best.save(games / "a.horse.solution", game)
+    # b: a valid but weaker solution (no walls), if the puzzle allows it
+    weak = Solution.from_walls(game, [])
+    if weak.score < best.score:
+        weak.save(games / "b.horse.solution", game)
+    lines = []
+    s = commands.verify(store, "daily", time_limit=30, emit=lines.append)
+    assert s.count("OK") >= 1 and len(lines) == len(s.results)
+    assert lines[0].startswith("OK")
+    assert "slowest:" in "\n".join(s.lines())
+
+
+def test_verify_mismatch_when_solution_claims_more(store, monkeypatch):
+    games = store.games_dir / "daily"
+    games.mkdir(parents=True)
+    src = Path(__file__).parents[1] / "solver" / "games" / "solver" / "rock_enclosure.horse"
+    (games / "a.horse").write_text(src.read_text())
+    game = Game(games / "a.horse")
+    from horse.solver.solver import solve
+    best = solve(game)
+    best.save(games / "a.horse.solution", game)
+    real = Solution.from_walls(game, best.walls)
+    import dataclasses
+    worse = dataclasses.replace(real, optimal=True, scores=tuple(x - 1 for x in real.scores))
+    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None: worse)
+    s = commands.verify(store, "daily", emit=quiet)
+    assert s.count("MISMATCH") == 1 and s.failed
+    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None: None)
+    s = commands.verify(store, "daily", emit=quiet)
+    assert s.count("NONE") == 1 and s.failed
+    monkeypatch.setattr(commands, "solve", lambda g, time_limit=None:
+                        dataclasses.replace(real, optimal=False))
+    s = commands.verify(store, "daily", emit=quiet)
+    assert s.count("TIMEOUT") == 1 and not s.failed
+
+
+def test_verify_mode_filter(store):
+    games = store.games_dir / "daily"
+    games.mkdir(parents=True)
+    src = Path(__file__).parents[1] / "solver" / "games" / "solver" / "rock_enclosure.horse"
+    (games / "a.horse").write_text(src.read_text())
+    game = Game(games / "a.horse")
+    from horse.solver.solver import solve
+    solve(game).save(games / "a.horse.solution", game)
+    assert commands.verify(store, "daily", mode="lovebirds", emit=quiet).results == []
+    assert len(commands.verify(store, "daily", mode="regular", emit=quiet).results) == 1
+
+
+def test_verify_solver_time_limit_without_answer_is_timeout(store, monkeypatch):
+    from horse.solver.solver import SolverError
+    games = store.games_dir / "daily"
+    games.mkdir(parents=True)
+    src = Path(__file__).parents[1] / "solver" / "games" / "solver" / "rock_enclosure.horse"
+    (games / "a.horse").write_text(src.read_text())
+    game = Game(games / "a.horse")
+    from horse.solver.solver import solve
+    solve(game).save(games / "a.horse.solution", game)
+
+    def boom(g, time_limit=None):
+        raise SolverError("solver stopped without an answer: TimeLimit")
+
+    monkeypatch.setattr(commands, "solve", boom)
+    s = commands.verify(store, "daily", emit=quiet)
+    assert s.count("TIMEOUT") == 1 and not s.failed

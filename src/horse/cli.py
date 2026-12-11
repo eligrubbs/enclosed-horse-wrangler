@@ -31,6 +31,21 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("translate", help="turn stored puzzles into .horse files (offline)")
     p.add_argument("--kind", choices=commands.KIND_CHOICES, default="all")
     p.set_defaults(func=_translate)
+
+    p = sub.add_parser("solutions", help="download optimal site solutions into .solution files")
+    p.add_argument("--kind", choices=commands.KIND_CHOICES, default="all")
+    p.add_argument("--limit", type=int, metavar="N", help="at most N puzzles per kind")
+    p.add_argument("--refresh", action="store_true",
+                   help="redo puzzles that already have a .solution")
+    p.set_defaults(func=_solutions)
+
+    p = sub.add_parser("verify", help="check our solver against stored solutions (offline)")
+    p.add_argument("--kind", choices=commands.KIND_CHOICES, default="all")
+    p.add_argument("--mode", choices=("regular", "lovebirds", "breakup", "divorce"))
+    p.add_argument("--time-limit", type=float, default=60.0, metavar="S",
+                   help="seconds per puzzle (default: 60)")
+    p.add_argument("--limit", type=int, metavar="N", help="at most N puzzles per kind")
+    p.set_defaults(func=_verify)
     return parser
 
 
@@ -65,6 +80,37 @@ def _translate(args: argparse.Namespace, store: Store, log: Callable[[str], None
     for line in summary.lines():
         print(line)
     return 0
+
+
+def _solutions(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
+    summary = commands.SolutionsSummary()
+    code = 0
+    try:
+        with SiteClient(store.profile_dir, delay=args.delay) as client:
+            commands.solutions(store, client, args.kind, args.limit, args.refresh,
+                               today=datetime.date.today().isoformat(), summary=summary, log=log)
+    except Blocked as exc:
+        print(f"Blocked by the site, giving up: {exc}", file=sys.stderr)
+        code = 2
+    except KeyboardInterrupt:
+        print("Interrupted; stored data is intact, run again to resume.", file=sys.stderr)
+        code = 130
+    for line in summary.lines():
+        print(line)
+    return code or (1 if summary.failed else 0)
+
+
+def _verify(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
+    summary = commands.VerifySummary()
+    try:
+        commands.verify(store, args.kind, args.mode, args.time_limit, args.limit, summary,
+                        emit=lambda line: print(line, flush=True))
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        return 130
+    for line in summary.lines():
+        print(line)
+    return 1 if summary.failed else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
