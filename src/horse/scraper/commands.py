@@ -463,8 +463,9 @@ def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekl
          emit: Callable[[str], None] = print, interactive: bool = False) -> int:
     """Fetch a puzzle, solve it, and submit only if we match the site's optimal score.
 
-    With `interactive`, the solve is shown live on the site's board and we never submit: the
-    human presses Submit. `dry_run` is then redundant and silently accepted.
+    With `interactive`, the solve is drawn on the site's board and, if our score equals the
+    site's optimal and the level is not yet submitted, the site's own Submit button is pressed
+    (never the API). `dry_run` then means "draw, but don't press".
     """
     def fail(msg: str) -> int:
         print(msg, file=sys.stderr)
@@ -501,7 +502,8 @@ def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekl
             return fail(f"Translated game is invalid: {exc}")
     if interactive:
         from horse.interactive.play import play_interactive
-        return play_interactive(client, level, game, time_limit, emit=emit)
+        return play_interactive(client, level, game, time_limit, emit=emit,
+                                submit=not dry_run)
     try:
         solution = solve(game, time_limit=time_limit)
     except SolverError as exc:

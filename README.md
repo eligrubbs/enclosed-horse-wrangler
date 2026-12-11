@@ -97,5 +97,9 @@ horse play [--date YYYY-MM-DD] [--bonus] [--weekly] [--dry-run] [--time-limit S]
   `--interactive` opens the puzzle in a visible browser, shows a centred "horse solver thinking"
   dialog with a spinner while the HiGHS solver runs (for at least 3 seconds), then removes it, clears the board, clicks the
   final walls onto it and shows a banner (optimal, not proven, or a warning if our score differs
-  from the site's optimal). It never submits: you press Submit yourself. The browser stays open until you close
-  it or press Ctrl-C. `--time-limit` still applies; `--dry-run` is redundant and ignored.
+  from the site's optimal). If our score equals the site's optimal and the level isn't already submitted, it
+  then shrinks a red box onto the site's own Submit button and presses it (confirming the "unused walls" tip
+  if shown; it never uses the API directly). Press Esc while the box shrinks to cancel. With `--dry-run` it
+  draws but doesn't press. If anything doesn't match, nothing is pressed and the card says why. After a
+  successful submit the site's Results is left up; the browser stays open until you close it or press
+  Ctrl-C. Exit 1 if the submit fails or doesn't complete. `--time-limit` still applies.

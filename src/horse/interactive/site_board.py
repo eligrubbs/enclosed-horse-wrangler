@@ -115,6 +115,10 @@ _SUBMITTED_JS = """(id) => {
   catch (e) { return false; }
 }"""
 
+_VISIBLE_JS = """(sel) => { const e = document.querySelector(sel); return !!e && e.classList.contains('visible'); }"""
+
+_HIDE_BANNER_JS = """(id) => { document.getElementById(id)?.remove(); }"""
+
 _BONUS_ACTIVE_JS = """() => {
   const h1 = document.querySelector('h1');
   return !!document.getElementById('game') && !!h1 && /^How to Play\\s+-/.test(h1.textContent);
@@ -163,6 +167,32 @@ class SiteBoard:
         `window.__LEVEL__.id` (that stays the daily's). None means use `__LEVEL__.id`."""
         self.rows = rows
         self.cols = cols
+        self._dialogs: list[str] = []
+        self.watch_dialogs()
+
+    def watch_dialogs(self) -> None:
+        """Record and dismiss the page's `alert(...)`s (the site alerts when a submit fails)."""
+        def on_dialog(dialog: Any) -> None:
+            self._dialogs.append(dialog.message)
+            dialog.dismiss()
+        self.page.on("dialog", on_dialog)
+
+    def take_dialogs(self) -> list[str]:
+        """Messages of the dialogs seen since the last call."""
+        taken, self._dialogs = self._dialogs, []
+        return taken
+
+    def is_submitted(self) -> bool:
+        """True if the played level is in the site's `enclose_submissions`."""
+        return bool(self.page.evaluate(_SUBMITTED_JS, self.level_id or self.page.evaluate(
+            "() => window.__LEVEL__.id")))
+
+    def visible(self, selector: str) -> bool:
+        """True if the modal overlay matching the selector is open (has class `visible`)."""
+        return bool(self.page.evaluate(_VISIBLE_JS, selector))
+
+    def hide_banner(self) -> None:
+        self.page.evaluate(_HIDE_BANNER_JS, BANNER_ID)
 
     def click(self, site_index: int) -> None:
         box = self.page.locator("#game").bounding_box()

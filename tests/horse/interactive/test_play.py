@@ -25,6 +25,13 @@ class FakeBoard:
         self.banners: list[tuple[str, str]] = []
         self.events: list = []
         self.open_for = open_for
+        self.submitted = False
+        self.overlays: set[str] = set()
+        self.dialogs: list[str] = []
+        self.presses: list[tuple[str, str | None]] = []
+        self.press_ok = True
+        self.on_press = lambda selector: None
+        self.banner_hidden = False
         """How many more waits until the user "closes the browser"; None = never."""
 
     def wait(self, seconds):
@@ -53,6 +60,26 @@ class FakeBoard:
 
     def show_banner(self, text, kind):
         self.banners.append((text, kind))
+
+    def hide_banner(self):
+        self.banner_hidden = True
+
+    def is_submitted(self):
+        return self.submitted
+
+    def visible(self, selector):
+        return selector in self.overlays
+
+    def take_dialogs(self):
+        out, self.dialogs = self.dialogs, []
+        return out
+
+    def press(self, selector, label=None, duration=1.0, kind="progress"):
+        self.presses.append((selector, label))
+        if not self.press_ok:
+            return False
+        self.on_press(selector)
+        return True
 
 
 class FakeClient:
@@ -88,9 +115,9 @@ def _no_wait(fn):
     return wrapper
 
 
-def run(daily, capsys=None):
+def run(daily, capsys=None, dry_run=True):
     client = FakeClient(daily)
-    code = commands.play(client, "2025-12-30", time_limit=60, interactive=True, dry_run=True)
+    code = commands.play(client, "2025-12-30", time_limit=60, interactive=True, dry_run=dry_run)
     return client, code
 
 
@@ -234,3 +261,107 @@ def test_closing_the_browser_after_the_answer_ends_the_program(monkeypatch):
     b.wait = wait
     client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
     assert code == 0 and len(b.walls) == 10 and client.calls == []
+
+
+SUBMIT = play_mod.SUBMIT
+
+
+def daily_json(**over):
+    d = json.loads((FIXTURES / "daily_0001.json").read_text())
+    d.update(over)
+    return d
+
+
+def go(monkeypatch, b, daily=None, dry_run=False):
+    _play_with(monkeypatch, b, leave_open=False, min_thinking=0, submit_timeout=0.5)
+    return run(daily or daily_json(), dry_run=dry_run)
+
+
+def test_dry_run_draws_but_does_not_press(monkeypatch):
+    b = FakeBoard()
+    client, code = go(monkeypatch, b, dry_run=True)
+    assert code == 0 and b.presses == [] and len(b.walls) == 10
+    text, kind = b.banners[-1]
+    assert text.startswith("Dry run: not pressing Submit. Optimal: score 68") and kind == "optimal"
+
+
+def test_success_presses_submit_then_hides_card(monkeypatch, capsys):
+    b = FakeBoard()
+    b.on_press = lambda sel: setattr(b, "submitted", True)
+    client, code = go(monkeypatch, b)
+    assert code == 0 and client.calls == []
+    assert b.presses == [(SUBMIT, "Pressing Submit\u2026")]
+    assert b.banner_hidden
+    assert "Submitted: score 68." in capsys.readouterr().out
+
+
+def test_unused_walls_overlay_is_confirmed_once(monkeypatch):
+    b = FakeBoard()
+
+    def on_press(sel):
+        if sel == SUBMIT:
+            b.overlays.add(play_mod.UNUSED_OVERLAY)
+        else:
+            b.overlays.clear()
+            b.submitted = True
+    b.on_press = on_press
+    _, code = go(monkeypatch, b)
+    assert code == 0
+    assert [p[0] for p in b.presses] == [SUBMIT, play_mod.UNUSED_CONFIRM]
+    assert b.presses[1][1].startswith("Confirming: ") and "unused walls" in b.presses[1][1]
+
+
+def test_better_score_overlay_is_cancelled_not_submitted(monkeypatch):
+    b = FakeBoard()
+    b.on_press = lambda sel: b.overlays.add(play_mod.BETTER_OVERLAY)
+    _, code = go(monkeypatch, b)
+    assert code == 1
+    assert [p[0] for p in b.presses] == [SUBMIT, play_mod.BETTER_CANCEL]
+    assert b.banners[-1] == ("The site has a better score on record; not submitting.", "error")
+
+
+def test_dialog_means_submit_failed(monkeypatch, capsys):
+    b = FakeBoard()
+    b.on_press = lambda sel: b.dialogs.append("Error: Failed to fetch")
+    _, code = go(monkeypatch, b)
+    assert code == 1 and len(b.presses) == 1
+    assert b.banners[-1] == ("Submit failed: Error: Failed to fetch", "error")
+    assert "Submit failed: Error: Failed to fetch" in capsys.readouterr().out
+
+
+def test_escape_cancels_without_further_presses(monkeypatch):
+    b = FakeBoard()
+    b.press_ok = False
+    _, code = go(monkeypatch, b)
+    assert code == 0 and len(b.presses) == 1
+    assert b.banners[-1] == ("Cancelled. Press Submit yourself if you want.", "unproven")
+
+
+def test_already_submitted_is_not_pressed(monkeypatch):
+    b = FakeBoard()
+    b.submitted = True
+    _, code = go(monkeypatch, b)
+    assert code == 0 and b.presses == []
+    assert b.banners[-1] == ("Already submitted: score 68.", "unproven")
+
+
+def test_score_mismatch_is_not_pressed(monkeypatch):
+    b = FakeBoard()
+    _, code = go(monkeypatch, b, daily_json(optimalScore=99))
+    assert code == 0 and b.presses == []
+    assert b.banners[-1][1] == "error" and "differs" in b.banners[-1][0]
+
+
+def test_submit_timeout(monkeypatch):
+    b = FakeBoard()
+    _, code = go(monkeypatch, b)
+    assert code == 1 and len(b.presses) == 1
+    assert b.banners[-1] == ("Submit did not complete; check the page.", "error")
+
+
+def test_browser_closed_while_waiting_for_submit(monkeypatch):
+    b = FakeBoard()
+    real_wait = b.wait
+    b.wait = lambda s: False if s == play_mod.SUBMIT_POLL else real_wait(s)
+    _, code = go(monkeypatch, b)
+    assert code == play_mod.CLOSED_EXIT

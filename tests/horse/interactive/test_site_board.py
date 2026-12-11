@@ -24,6 +24,10 @@ class FakePage:
         self.mouse = self
         self.keyboard = self
 
+    def on(self, event, handler):
+        self.handlers = getattr(self, "handlers", {})
+        self.handlers[event] = handler
+
     def locator(self, sel):
         assert sel == "#game"
         return FakeLocator(self)
@@ -137,6 +141,8 @@ class FlowPage:
         self.counts = counts or {}
         self.log = []
 
+    def on(self, event, handler): self.handlers = {event: handler}
+
     def add_init_script(self, s): pass
 
     def goto(self, url, wait_until):
@@ -213,6 +219,10 @@ class _WaitPage:
     def __init__(self, closed=False, raises=False):
         self.closed, self.raises, self.waited = closed, raises, []
 
+    def on(self, event, handler):
+        self.handlers = getattr(self, "handlers", {})
+        self.handlers[event] = handler
+
     def is_closed(self):
         return self.closed
 
@@ -240,6 +250,10 @@ class PressPage:
         self.selectors = []
         self.first = self
         self.mouse = self
+
+    def on(self, event, handler):
+        self.handlers = getattr(self, "handlers", {})
+        self.handlers[event] = handler
 
     def locator(self, sel):
         self.selectors.append(sel)
@@ -296,3 +310,31 @@ def test_press_without_label_shows_no_banner():
     page = PressPage([B1])
     SiteBoard(page, 2, 2).press("#b")
     assert all(a[0] != BANNER_ID for _, a in page.evals)
+
+
+class Dialog:
+    def __init__(self, message):
+        self.message, self.dismissed = message, False
+
+    def dismiss(self):
+        self.dismissed = True
+
+
+def test_dialogs_are_recorded_and_dismissed():
+    page = PressPage([B1])
+    board = SiteBoard(page, 2, 2)
+    d = Dialog("Error: Failed to fetch")
+    page.handlers["dialog"](d)
+    assert d.dismissed
+    assert board.take_dialogs() == ["Error: Failed to fetch"]
+    assert board.take_dialogs() == []
+
+
+def test_is_submitted_and_visible_and_hide_banner():
+    page = PressPage([B1])
+    page.evaluate = lambda js, arg=None: page.evals.append((js, arg)) or True
+    board = SiteBoard(page, 2, 2, "lvl")
+    assert board.is_submitted() is True and page.evals[-1][1] == "lvl"
+    assert board.visible("#o") is True and page.evals[-1][1] == "#o"
+    board.hide_banner()
+    assert page.evals[-1][1] == BANNER_ID
