@@ -2,18 +2,17 @@
 
 I was tired being only 1 or 2 points off the optimal solution on the daily [enclose.horse](https://enclose.horse) puzzle. So I wrote a little solver for it.
 
-<table>
-  <tr>
-    <th>Daily</th>
-    <th>Bonus (Lovebirds)</th>
-    <th>Community levels</th>
-  </tr>
-  <tr>
-    <td><img src="docs/media/daily.gif" width="280" alt="The solver enclosing the horse on the 2026-12-05 daily and submitting a perfect 93"></td>
-    <td><img src="docs/media/bonus.gif" width="280" alt="The solver enclosing two horses together on the 2026-12-05 Lovebirds bonus and submitting a perfect 96"></td>
-    <td><img src="docs/media/community.gif" width="280" alt="The solver enclosing the horse on the community level Bagua Square for a score of 346"></td>
-  </tr>
-</table>
+**Daily**
+
+<img src="docs/media/daily.gif" width="450" alt="The solver enclosing the horse on the 2026-12-05 daily and submitting a perfect 93">
+
+**Bonus (Lovebirds)**
+
+<img src="docs/media/bonus.gif" width="450" alt="The solver enclosing two horses together on the 2026-12-05 Lovebirds bonus and submitting a perfect 96">
+
+**Community levels**
+
+<img src="docs/media/community.gif" width="450" alt="The solver enclosing the horse on the community level Bagua Square for a score of 346">
 
 ## About
 
