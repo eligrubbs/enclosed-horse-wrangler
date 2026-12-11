@@ -194,6 +194,10 @@ class SiteBoard:
         self._dialogs: list[str] = []
         self.watch_dialogs()
 
+    def retarget(self, level_id: str | None, rows: int, cols: int) -> None:
+        """Point the board at another level of the same page (after the user navigated)."""
+        self.level_id, self.rows, self.cols = level_id, rows, cols
+
     def watch_dialogs(self) -> None:
         """Record and dismiss the page's `alert(...)`s (the site alerts when a submit fails)."""
         def on_dialog(dialog: Any) -> None:

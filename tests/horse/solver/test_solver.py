@@ -9,6 +9,7 @@ Two kinds of checks:
 All (row, col) here are padded: the file's cell (r, c) is (r+1, c+1).
 """
 import re
+import time
 from collections import deque
 from itertools import combinations
 from pathlib import Path
@@ -19,7 +20,7 @@ from horse.solver.cell import Cell
 from horse.solver.game import Game
 from horse.solver.mode import GameMode
 from horse.solver.solution import Solution, solution_path
-from horse.solver.solver import solve
+from horse.solver.solver import SolverError, solve
 
 REPO_GAMES = Path(__file__).parents[3] / "data" / "games"
 BACKENDS = ["cbc", "highs"]
@@ -288,3 +289,33 @@ def test_real_puzzles_match_site_optimum(rel, backend):
     solution = solve(game, backend=backend)
     assert solution.optimal
     assert solution.score == Solution.load(solution_path(path), game).score
+
+
+# --------------------------------------------------------------------------- #
+# HiGHS backend: cancellation
+# --------------------------------------------------------------------------- #
+def test_should_stop_needs_highs():
+    game = _game(VALID_DIR / "minimal_3x3.horse", 1)
+    with pytest.raises(ValueError):
+        solve(game, backend="cbc", should_stop=lambda: True)
+
+
+def test_should_stop_interrupts_a_slow_solve():
+    """This daily takes ~10 s with HiGHS; an immediate stop must end it in a few seconds."""
+    game = Game(REPO_GAMES / "daily" / "0335_2026-11-29_dry-viii.horse")
+    polls = []
+    started = time.monotonic()
+    try:
+        solve(game, backend="highs", should_stop=lambda: polls.append(1) or True)
+    except SolverError:
+        pass  # interrupted before any answer: allowed
+    assert time.monotonic() - started < 4.0
+    assert polls
+
+
+def test_should_stop_false_changes_nothing():
+    game = _game(SOLVER_DIR / "bee_in_corridor.horse", 4)
+    plain = solve(game, backend="highs")
+    watched = solve(game, backend="highs", should_stop=lambda: False,
+                    on_incumbent=lambda *a: None)
+    assert watched.walls == plain.walls and watched.optimal

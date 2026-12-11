@@ -19,6 +19,7 @@ def solve(
     time_limit: float | None = None,
     backend: str = "cbc",
     on_incumbent: Callable[[frozenset[int], float, float, float], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> Solution | None:
     """solve the passed game.
 
@@ -26,11 +27,17 @@ def solve(
     is called from inside the solver each time it finds a better solution: walls are padded
     cell ids, objective and bound are in the maximization sense, elapsed is seconds since the
     solve started. It must be quick. CBC has no such hook, so passing it there is an error.
+
+    should_stop (also "highs" only) is polled from HiGHS's interrupt callback; once it returns
+    True the solve stops early. The result may then be a non-optimal solution, None, or a
+    SolverError: callers that cancel must discard it.
     """
     if backend not in ("cbc", "highs"):
         raise ValueError(f"unknown backend {backend!r}; use 'cbc' or 'highs'")
     if on_incumbent is not None and backend != "highs":
         raise ValueError("on_incumbent is only supported by the 'highs' backend")
+    if should_stop is not None and backend != "highs":
+        raise ValueError("should_stop is only supported by the 'highs' backend")
 
     model = pl.LpProblem("enclosed_horse", pl.LpMaximize)
 
@@ -149,23 +156,32 @@ def solve(
         wall_cols = {v.id: p for p, v in y.items()}
         start = time.monotonic()
 
-        def _incumbent(callback_type, message, data_out, data_in, user_data):
-            sol = data_out.mip_solution
-            on_incumbent(
-                frozenset(p for col, p in wall_cols.items() if sol[col] > 0.5),
-                data_out.objective_function_value,
-                data_out.mip_dual_bound,
-                time.monotonic() - start,
-            )
+        cb_types = highspy.cb.HighsCallbackType
 
-        hooked = on_incumbent is not None
+        def _callback(callback_type, message, data_out, data_in, user_data):
+            # One callback serves every activated type, so dispatch on the type.
+            if callback_type == cb_types.kCallbackMipImprovingSolution:
+                sol = data_out.mip_solution
+                on_incumbent(
+                    frozenset(p for col, p in wall_cols.items() if sol[col] > 0.5),
+                    data_out.objective_function_value,
+                    data_out.mip_dual_bound,
+                    time.monotonic() - start,
+                )
+            elif callback_type == cb_types.kCallbackMipInterrupt:
+                if should_stop():
+                    data_in.user_interrupt = True
+
+        active = []
+        if on_incumbent is not None:
+            active.append(cb_types.kCallbackMipImprovingSolution)
+        if should_stop is not None:
+            active.append(cb_types.kCallbackMipInterrupt)
         solver = pl.HiGHS(
             msg=False,
             timeLimit=time_limit,
-            callbackTuple=(_incumbent, None) if hooked else None,
-            callbacksToActivate=(
-                [highspy.cb.HighsCallbackType.kCallbackMipImprovingSolution] if hooked else None
-            ),
+            callbackTuple=(_callback, None) if active else None,
+            callbacksToActivate=active or None,
         )
     else:
         solver = pl.COIN_CMD(msg=False, timeLimit=time_limit)

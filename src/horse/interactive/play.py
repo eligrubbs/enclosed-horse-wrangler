@@ -69,6 +69,8 @@ class ThinkingBoard(Board, Protocol):
 
 def thinking_text(level: SiteLevel) -> str:
     """Dialog text. `number` is the day (a bonus uses its daily's) or the week."""
+    if level.kind == "community":
+        return "horse solver thinking: community level"
     if level.kind == "weekly":
         return f"horse solver thinking: week {level.number}"
     if level.kind == "bonus":
