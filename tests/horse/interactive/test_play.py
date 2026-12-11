@@ -1,0 +1,134 @@
+"""`horse play --interactive` with a fake client and board, a real worker thread, no browser."""
+import json
+from pathlib import Path
+
+import pytest
+
+from horse import cli
+from horse.interactive import play as play_mod
+from horse.scraper import commands
+
+FIXTURES = Path(__file__).parents[1] / "scraper" / "fixtures"
+
+
+class FakePage:
+    closed = True
+
+    def is_closed(self):
+        return self.closed
+
+
+class FakeBoard:
+    def __init__(self):
+        self.walls: set[int] = set()
+        self.banners: list[tuple[str, str]] = []
+
+    def click(self, i):
+        self.walls ^= {i}
+
+    def reset(self):
+        self.walls = set()
+
+    def read_walls(self):
+        return set(self.walls)
+
+    def show_banner(self, text, kind):
+        self.banners.append((text, kind))
+
+
+class FakeClient:
+    def __init__(self, daily):
+        self._daily = daily
+        self.page = FakePage()
+        self.calls = []
+
+    def daily(self, date):
+        return self._daily
+
+    def submit(self, level_id, walls):
+        self.calls.append(("submit", level_id, walls))
+        return {}
+
+
+@pytest.fixture
+def board(monkeypatch):
+    b = FakeBoard()
+    monkeypatch.setattr(play_mod, "open_level", lambda page, level, *a, **k: b)
+    monkeypatch.setattr(play_mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(play_mod, "play_interactive",
+                        _no_wait(play_mod.play_interactive))
+    return b
+
+
+def _no_wait(fn):
+    def wrapper(*a, **kw):
+        kw.setdefault("sleep", lambda s: None)
+        kw["leave_open"] = False
+        kw["interval"] = 0
+        kw["open_board"] = play_mod.open_level
+        return fn(*a, **kw)
+    return wrapper
+
+
+def run(daily, capsys=None):
+    client = FakeClient(daily)
+    code = commands.play(client, "2025-12-30", time_limit=60, interactive=True, dry_run=True)
+    return client, code
+
+
+def test_interactive_draws_optimal_and_never_submits(board, capsys):
+    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+    assert code == 0 and client.calls == []
+    text, kind = board.banners[-1]
+    assert kind == "optimal" and "Optimal" in text and "score 68" in text
+    assert len(board.walls) == 10
+    assert not any(k == "error" for _, k in board.banners)
+    assert "Optimal: yes" in capsys.readouterr().out
+
+
+def test_interactive_warns_when_score_differs(board):
+    daily = json.loads((FIXTURES / "daily_0001.json").read_text())
+    daily["optimalScore"] = 99
+    client, code = run(daily)
+    text, kind = board.banners[-1]
+    assert kind == "error" and "differs from the site's optimal 99" in text
+    assert client.calls == []
+
+
+def test_interactive_warns_without_site_optimal(board):
+    daily = json.loads((FIXTURES / "daily_0001.json").read_text())
+    daily["optimalScore"] = None
+    _, _ = run(daily)
+    assert board.banners[-1][1] == "error" and "no optimal score" in board.banners[-1][0]
+
+
+def test_interactive_solver_exception(board, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("kaput")
+    monkeypatch.setattr(play_mod, "solve", boom)
+    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+    assert code == 1 and client.calls == []
+    assert board.banners[-1] == ("Solver failed: kaput", "error")
+
+
+def test_cli_interactive_is_headed(tmp_path, monkeypatch):
+    seen = {}
+
+    class Ctx:
+        def __init__(self, *a, **kw):
+            seen.update(kw)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_play(client, *a, **kw):
+        seen["interactive"] = kw["interactive"]
+        return 0
+
+    monkeypatch.setattr(cli, "SiteClient", Ctx)
+    monkeypatch.setattr(commands, "play", fake_play)
+    assert cli.main(["--data-dir", str(tmp_path), "play", "--interactive"]) == 0
+    assert seen["headed"] is True and seen["interactive"] is True
+    cli.main(["--data-dir", str(tmp_path), "play"])
+    assert seen["headed"] is False

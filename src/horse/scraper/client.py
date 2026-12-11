@@ -85,6 +85,12 @@ class SiteClient:
         self._last_request: float | None = None
         self._playwright: Any = None
         self._context: Any = None
+        self._page: Any = None
+
+    @property
+    def page(self) -> Any:
+        """The Playwright page the client drives, or None when a custom transport is used."""
+        return self._page
 
     def __enter__(self) -> "SiteClient":
         if self.transport is None:
@@ -95,6 +101,7 @@ class SiteClient:
         if self._context is not None:
             self._context.close()
             self._context = None
+            self._page = None
         if self._playwright is not None:
             self._playwright.stop()
             self._playwright = None
@@ -111,6 +118,7 @@ class SiteClient:
             page.wait_for_function(f"() => !!localStorage.getItem('{PLAYER_ID_KEY}')",
                                    timeout=15_000)
             self.player_id = page.evaluate(f"localStorage.getItem('{PLAYER_ID_KEY}')")
+            self._page = page
             self.transport = PageTransport(page)
         except BaseException:
             self.__exit__()

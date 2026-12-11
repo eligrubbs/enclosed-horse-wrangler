@@ -460,8 +460,12 @@ class PlayClient(Protocol):
 
 def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekly: bool = False,
          dry_run: bool = False, time_limit: float = 60.0,
-         emit: Callable[[str], None] = print) -> int:
-    """Fetch a puzzle, solve it, and submit only if we match the site's optimal score."""
+         emit: Callable[[str], None] = print, interactive: bool = False) -> int:
+    """Fetch a puzzle, solve it, and submit only if we match the site's optimal score.
+
+    With `interactive`, the solve is shown live on the site's board and we never submit: the
+    human presses Submit. `dry_run` is then redundant and silently accepted.
+    """
     def fail(msg: str) -> int:
         print(msg, file=sys.stderr)
         return 1
@@ -495,6 +499,9 @@ def play(client: PlayClient, date: str | None = None, bonus: bool = False, weekl
             game = Game(game_file)
         except GameFileError as exc:
             return fail(f"Translated game is invalid: {exc}")
+    if interactive:
+        from horse.interactive.play import play_interactive
+        return play_interactive(client, level, game, time_limit, emit=emit)
     try:
         solution = solve(game, time_limit=time_limit)
     except SolverError as exc:

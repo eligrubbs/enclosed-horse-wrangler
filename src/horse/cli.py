@@ -66,6 +66,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="solve and show, but never submit")
     p.add_argument("--time-limit", type=float, default=60.0, metavar="S",
                    help="solver time limit in seconds (default: 60)")
+    p.add_argument("--interactive", action="store_true",
+                   help="watch the solver on the site in a browser; you press Submit")
     p.set_defaults(func=_play)
     return parser
 
@@ -140,9 +142,9 @@ def _solve(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -
 
 def _play(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
     try:
-        with SiteClient(store.profile_dir, delay=args.delay) as client:
+        with SiteClient(store.profile_dir, delay=args.delay, headed=args.interactive) as client:
             return commands.play(client, args.date, args.bonus, args.weekly, args.dry_run,
-                                 args.time_limit)
+                                 args.time_limit, interactive=args.interactive)
     except Blocked as exc:
         print(f"Blocked by the site, giving up: {exc}", file=sys.stderr)
         return 2
