@@ -1,85 +1,34 @@
-"""`horse play --interactive` with a fake client and board, a real worker thread, no browser."""
+"""`horse play --interactive`: the session wired to the CLI, with fake board, bridge and client."""
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).parent))  # reuse test_session's fakes
+from test_session import FakeBoard, FakeBridge, state  # noqa: E402
+
 from horse import cli
 from horse.interactive import play as play_mod
+from horse.interactive.events import Event
 from horse.scraper import commands
 from horse.scraper.translate import SiteLevel
 
 FIXTURES = Path(__file__).parents[1] / "scraper" / "fixtures"
+SUBMIT = play_mod.SUBMIT
+
+
+def daily_json(**over):
+    d = json.loads((FIXTURES / "daily_0001.json").read_text())
+    d.update(over)
+    return d
 
 
 class FakePage:
-    closed = True
+    closed = False
 
     def is_closed(self):
         return self.closed
-
-
-class FakeBoard:
-    def __init__(self, open_for: int | None = None):
-        self.walls: set[int] = set()
-        self.banners: list[tuple[str, str]] = []
-        self.events: list = []
-        self.open_for = open_for
-        self.submitted = False
-        self.overlays: set[str] = set()
-        self.dialogs: list[str] = []
-        self.presses: list[tuple[str, str | None]] = []
-        self.press_ok = True
-        self.on_press = lambda selector: None
-        self.banner_hidden = False
-        """How many more waits until the user "closes the browser"; None = never."""
-
-    def wait(self, seconds):
-        self.events.append(("wait", seconds))
-        if self.open_for is None:
-            return True
-        self.open_for -= 1
-        return self.open_for >= 0
-
-    def show_thinking(self, text):
-        self.events.append("show")
-        self.thinking = text
-
-    def hide_thinking(self):
-        self.events.append("hide")
-
-    def click(self, i):
-        self.events.append("click")
-        self.walls ^= {i}
-
-    def reset(self):
-        self.walls = set()
-
-    def read_walls(self):
-        return set(self.walls)
-
-    def show_banner(self, text, kind):
-        self.banners.append((text, kind))
-
-    def hide_banner(self):
-        self.banner_hidden = True
-
-    def is_submitted(self):
-        return self.submitted
-
-    def visible(self, selector):
-        return selector in self.overlays
-
-    def take_dialogs(self):
-        out, self.dialogs = self.dialogs, []
-        return out
-
-    def press(self, selector, label=None, duration=1.0, kind="progress"):
-        self.presses.append((selector, label))
-        if not self.press_ok:
-            return False
-        self.on_press(selector)
-        return True
 
 
 class FakeClient:
@@ -91,88 +40,168 @@ class FakeClient:
     def daily(self, date):
         return self._daily
 
+    def bonus(self, daily_id):
+        raise AssertionError("not used")
+
     def submit(self, level_id, walls):
         self.calls.append(("submit", level_id, walls))
         return {}
 
 
-@pytest.fixture
-def board(monkeypatch):
-    b = FakeBoard()
-    monkeypatch.setattr(play_mod, "open_level", lambda page, level, *a, **k: b)
-    monkeypatch.setattr(play_mod.time, "sleep", lambda s: None)
-    monkeypatch.setattr(play_mod, "play_interactive",
-                        _no_wait(play_mod.play_interactive))
-    return b
+def run(monkeypatch, daily=None, dry_run=False, st=None, board_setup=None, close_after=2, idle=2000):
+    """commands.play(interactive) with a fake board that "closes the browser" once idle."""
+    daily = daily or daily_json()
+    bridge = FakeBridge()
+    board = FakeBoard(bridge, st or state(), daily)
+    order = []
+    if board_setup:
+        board_setup(board, bridge)
+    left, waits = [close_after], [0]
 
+    def until():
+        # The browser stays open while a solve is pending; it "closes" shortly after the
+        # answer is shown, or after `idle` waits when no solve is expected.
+        waits[0] += 1
+        if "hide" not in board.log:
+            return waits[0] > idle
+        left[0] -= 1
+        return left[0] < 0
+    board.until = until
 
-def _no_wait(fn):
-    def wrapper(*a, **kw):
-        kw.setdefault("sleep", lambda s: None)
-        kw["leave_open"] = False
-        kw["open_board"] = play_mod.open_level
-        return fn(*a, **kw)
-    return wrapper
+    def fake_bridge(page):
+        order.append("bridge")
+        return bridge
 
+    def open_board(page, level, *a, **k):
+        order.append("open")
+        return board
 
-def run(daily, capsys=None, dry_run=True):
+    real = play_mod.play_interactive
+
+    def play(*a, **kw):
+        kw.update(make_bridge=fake_bridge, open_board=open_board, sleep=lambda s: None,
+                  min_thinking=0, submit_timeout=0.5)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(play_mod, "play_interactive", play)
     client = FakeClient(daily)
     code = commands.play(client, "2025-12-30", time_limit=60, interactive=True, dry_run=dry_run)
-    return client, code
+    return client, board, code, order
 
 
-def test_interactive_draws_optimal_and_never_submits(board, capsys):
-    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+def test_bridge_is_created_before_the_level_is_opened(monkeypatch):
+    _, _, code, order = run(monkeypatch, dry_run=True)
+    assert order == ["bridge", "open"] and code == 0
+
+
+def test_event_bridge_is_the_default_and_hooks_the_page(monkeypatch):
+    calls = []
+
+    class Page:
+        def expose_binding(self, name, fn):
+            calls.append("binding")
+
+        def add_init_script(self, script):
+            calls.append("init")
+
+        def is_closed(self):
+            return False
+
+        def wait_for_timeout(self, ms):
+            pass
+
+    def open_board(page, level, *a, **k):
+        calls.append("open")
+        raise RuntimeError("stop here")
+
+    client = FakeClient(daily_json())
+    client.page = Page()
+    level = SiteLevel.from_json(daily_json(), "daily")
+    with pytest.raises(RuntimeError):
+        play_mod.play_interactive(client, level, None, 60, open_board=open_board)
+    assert calls == ["binding", "init", "open"]
+
+
+def test_empty_level_is_solved_drawn_and_submitted(monkeypatch, capsys):
+    client, board, code, _ = run(monkeypatch)
     assert code == 0 and client.calls == []
-    text, kind = board.banners[-1]
-    assert kind == "optimal" and "Optimal" in text and "score 68" in text
+    assert board.presses == [SUBMIT] and len(board.walls) == 10
+    out = capsys.readouterr().out
+    assert "Level opened: daily #1" in out and "Solving" in out and "Optimal: yes" in out
+    assert "Pressing Submit" in out
+    assert ("show", "horse solver thinking: day 1") in board.log
+
+
+def test_dry_run_draws_but_does_not_press(monkeypatch):
+    client, board, code, _ = run(monkeypatch, dry_run=True)
+    assert code == 0 and board.presses == [] and len(board.walls) == 10
+    assert board.banners[-1][0].startswith("Dry run: not pressing Submit. Optimal: score 68")
+
+
+def test_progress_level_is_left_alone(monkeypatch, capsys):
+    def setup(board, bridge):
+        board.walls = {1, 2}
+    _, board, code, _ = run(monkeypatch, st=state(on_board=2), board_setup=setup, idle=20)
+    assert code == 0 and board.walls == {1, 2} and board.presses == []
+    assert "Current progress detected" in capsys.readouterr().out
+
+
+def test_closing_the_browser_is_a_normal_exit(monkeypatch, capsys):
+    bridge = FakeBridge()
+    board = FakeBoard(bridge, state(), daily_json())
+    board.until = lambda: True  # closed at the first check
+    real = play_mod.play_interactive
+    monkeypatch.setattr(play_mod, "play_interactive", lambda *a, **kw: real(
+        *a, **{**kw, "make_bridge": lambda p: bridge, "open_board": lambda p, l, *x, **k: board}))
+    client = FakeClient(daily_json())
+    code = commands.play(client, "2025-12-30", interactive=True)
+    assert code == 0 and board.presses == []
+    assert "Browser closed" in capsys.readouterr().out
+
+
+def test_browser_gone_while_opening_is_a_normal_exit(monkeypatch):
+    client = FakeClient(daily_json())
+    client.page.closed = True
+
+    def boom(page, level, *a, **k):
+        raise RuntimeError("Target closed")
+    real = play_mod.play_interactive
+    monkeypatch.setattr(play_mod, "play_interactive", lambda *a, **kw: real(
+        *a, **{**kw, "make_bridge": lambda p: FakeBridge(), "open_board": boom}))
+    assert commands.play(client, "2025-12-30", interactive=True) == 0
+
+
+def test_ctrl_c_propagates(monkeypatch):
+    bridge = FakeBridge()
+    board = FakeBoard(bridge, state(), daily_json())
+    board.script = [lambda: (_ for _ in ()).throw(KeyboardInterrupt)]
+    real = play_mod.play_interactive
+    monkeypatch.setattr(play_mod, "play_interactive", lambda *a, **kw: real(
+        *a, **{**kw, "make_bridge": lambda p: bridge, "open_board": lambda p, l, *x, **k: board}))
+    with pytest.raises(KeyboardInterrupt):
+        commands.play(FakeClient(daily_json()), "2025-12-30", interactive=True, dry_run=True)
+
+
+def test_submit_failure_is_narrated(monkeypatch, capsys):
+    def setup(board, bridge):
+        board.press = lambda *a, **k: board.presses.append(a[0]) or True
+        board.take_dialogs = lambda: ["Error: Failed to fetch"]
+    _, board, code, _ = run(monkeypatch, board_setup=setup)
+    assert board.banners[-1] == ("Submit failed: Error: Failed to fetch", "error")
+    assert "Submit failed: Error: Failed to fetch" in capsys.readouterr().out
+
+
+def test_reset_event_after_progress_hands_level_to_solver(monkeypatch):
+    def setup(board, bridge):
+        board.walls = {1}
+
+        def user_reset():
+            board.walls = set()
+            board.st = state()
+            bridge.push(Event("reset"))
+        board.script = [lambda: None, user_reset]
+    _, board, _, _ = run(monkeypatch, st=state(on_board=1), board_setup=setup, dry_run=True)
     assert len(board.walls) == 10
-    assert not any(k == "error" for _, k in board.banners)
-    assert "Optimal: yes" in capsys.readouterr().out
-    assert board.thinking == "horse solver thinking: day 1"
-    ev = board.events
-    assert ev.count("show") == 1 and ev.count("hide") == 1
-    assert ev.index("show") < ev.index("hide") < ev.index("click")
-    assert not any(k == "progress" for _, k in board.banners)
-
-
-def test_interactive_warns_when_score_differs(board):
-    daily = json.loads((FIXTURES / "daily_0001.json").read_text())
-    daily["optimalScore"] = 99
-    client, code = run(daily)
-    text, kind = board.banners[-1]
-    assert kind == "error" and "differs from the site's optimal 99" in text
-    assert client.calls == []
-
-
-def test_interactive_warns_without_site_optimal(board):
-    daily = json.loads((FIXTURES / "daily_0001.json").read_text())
-    daily["optimalScore"] = None
-    _, _ = run(daily)
-    assert board.banners[-1][1] == "error" and "no optimal score" in board.banners[-1][0]
-
-
-def test_interactive_solver_exception(board, monkeypatch):
-    def boom(*a, **kw):
-        raise RuntimeError("kaput")
-    monkeypatch.setattr(play_mod, "solve", boom)
-    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
-    assert code == 1 and client.calls == []
-    assert board.banners[-1] == ("Solver failed: kaput", "error")
-    assert [e for e in board.events if isinstance(e, str)] == ["show", "hide"]
-
-
-def test_thinking_shown_before_solve_finishes(board, monkeypatch):
-    seen = []
-    real = play_mod.solve
-
-    def spy(*a, **kw):
-        seen.append(list(board.events))
-        assert "on_incumbent" not in kw and kw["backend"] == "highs"
-        return real(*a, **kw)
-    monkeypatch.setattr(play_mod, "solve", spy)
-    run(json.loads((FIXTURES / "daily_0001.json").read_text()))
-    assert seen == [["show"]]
 
 
 @pytest.mark.parametrize("kind,number,text", [
@@ -209,159 +238,26 @@ def test_cli_interactive_is_headed(tmp_path, monkeypatch):
     assert seen["headed"] is False
 
 
-def test_thinking_dialog_stays_up_for_the_minimum(monkeypatch):
-    """A solve faster than MIN_THINKING still waits, before the dialog goes and walls appear."""
-    b = FakeBoard()
-    now = [100.0]  # a fake clock the solve barely moves
+def test_cli_interactive_is_headed(tmp_path, monkeypatch):
+    seen = {}
 
-    real = play_mod.play_interactive
-
-    def play(*a, **kw):
-        kw.update(leave_open=False, clock=lambda: now[0], min_thinking=3.0,
-                  open_board=lambda page, level, *a, **k: b)
-        return real(*a, **kw)
-
-    monkeypatch.setattr(play_mod, "play_interactive", play)
-    run(json.loads((FIXTURES / "daily_0001.json").read_text()))
-    ev = b.events
-    waits = [e for e in ev if isinstance(e, tuple) and e[0] == "wait" and e[1] == 3.0]
-    assert len(waits) == 1
-    assert ev.index("show") < ev.index(waits[0]) < ev.index("hide") < ev.index("click")
-
-
-def _play_with(monkeypatch, b, **extra):
-    real = play_mod.play_interactive
-
-    def play(*a, **kw):
-        kw.update(sleep=lambda s: None, open_board=lambda page, level, *x, **k: b, **extra)
-        return real(*a, **kw)
-
-    monkeypatch.setattr(play_mod, "play_interactive", play)
-
-
-def test_closing_the_browser_while_thinking_stops_everything(monkeypatch, capsys):
-    b = FakeBoard(open_for=0)  # closed at the first check
-    _play_with(monkeypatch, b, leave_open=True)
-    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
-    assert code == play_mod.CLOSED_EXIT
-    assert "click" not in b.events and client.calls == []
-    assert "Browser closed" in capsys.readouterr().out
-
-
-def test_closing_the_browser_after_the_answer_ends_the_program(monkeypatch):
-    b = FakeBoard()
-    _play_with(monkeypatch, b, leave_open=True, min_thinking=0)
-    real_wait = b.wait
-
-    def wait(seconds):  # open while solving and drawing, closed once we wait to finish
-        if seconds == play_mod.CLOSE_POLL:
+    class Ctx:
+        def __init__(self, *a, **kw):
+            seen.update(kw)
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
             return False
-        return real_wait(seconds)
 
-    b.wait = wait
-    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
-    assert code == 0 and len(b.walls) == 10 and client.calls == []
+    def fake_play(client, *a, **kw):
+        seen["interactive"] = kw["interactive"]
+        return 0
 
-
-SUBMIT = play_mod.SUBMIT
-
-
-def daily_json(**over):
-    d = json.loads((FIXTURES / "daily_0001.json").read_text())
-    d.update(over)
-    return d
+    monkeypatch.setattr(cli, "SiteClient", Ctx)
+    monkeypatch.setattr(commands, "play", fake_play)
+    assert cli.main(["--data-dir", str(tmp_path), "play", "--interactive"]) == 0
+    assert seen["headed"] is True and seen["interactive"] is True
+    cli.main(["--data-dir", str(tmp_path), "play"])
+    assert seen["headed"] is False
 
 
-def go(monkeypatch, b, daily=None, dry_run=False):
-    _play_with(monkeypatch, b, leave_open=False, min_thinking=0, submit_timeout=0.5)
-    return run(daily or daily_json(), dry_run=dry_run)
-
-
-def test_dry_run_draws_but_does_not_press(monkeypatch):
-    b = FakeBoard()
-    client, code = go(monkeypatch, b, dry_run=True)
-    assert code == 0 and b.presses == [] and len(b.walls) == 10
-    text, kind = b.banners[-1]
-    assert text.startswith("Dry run: not pressing Submit. Optimal: score 68") and kind == "optimal"
-
-
-def test_success_presses_submit_then_hides_card(monkeypatch, capsys):
-    b = FakeBoard()
-    b.on_press = lambda sel: setattr(b, "submitted", True)
-    client, code = go(monkeypatch, b)
-    assert code == 0 and client.calls == []
-    assert b.presses == [(SUBMIT, "Pressing Submit\u2026")]
-    assert b.banner_hidden
-    assert "Submitted: score 68." in capsys.readouterr().out
-
-
-def test_unused_walls_overlay_is_confirmed_once(monkeypatch):
-    b = FakeBoard()
-
-    def on_press(sel):
-        if sel == SUBMIT:
-            b.overlays.add(play_mod.UNUSED_OVERLAY)
-        else:
-            b.overlays.clear()
-            b.submitted = True
-    b.on_press = on_press
-    _, code = go(monkeypatch, b)
-    assert code == 0
-    assert [p[0] for p in b.presses] == [SUBMIT, play_mod.UNUSED_CONFIRM]
-    assert b.presses[1][1].startswith("Confirming: ") and "unused walls" in b.presses[1][1]
-
-
-def test_better_score_overlay_is_cancelled_not_submitted(monkeypatch):
-    b = FakeBoard()
-    b.on_press = lambda sel: b.overlays.add(play_mod.BETTER_OVERLAY)
-    _, code = go(monkeypatch, b)
-    assert code == 1
-    assert [p[0] for p in b.presses] == [SUBMIT, play_mod.BETTER_CANCEL]
-    assert b.banners[-1] == ("The site has a better score on record; not submitting.", "error")
-
-
-def test_dialog_means_submit_failed(monkeypatch, capsys):
-    b = FakeBoard()
-    b.on_press = lambda sel: b.dialogs.append("Error: Failed to fetch")
-    _, code = go(monkeypatch, b)
-    assert code == 1 and len(b.presses) == 1
-    assert b.banners[-1] == ("Submit failed: Error: Failed to fetch", "error")
-    assert "Submit failed: Error: Failed to fetch" in capsys.readouterr().out
-
-
-def test_escape_cancels_without_further_presses(monkeypatch):
-    b = FakeBoard()
-    b.press_ok = False
-    _, code = go(monkeypatch, b)
-    assert code == 0 and len(b.presses) == 1
-    assert b.banners[-1] == ("Cancelled. Press Submit yourself if you want.", "unproven")
-
-
-def test_already_submitted_is_not_pressed(monkeypatch):
-    b = FakeBoard()
-    b.submitted = True
-    _, code = go(monkeypatch, b)
-    assert code == 0 and b.presses == []
-    assert b.banners[-1] == ("Already submitted: score 68.", "unproven")
-
-
-def test_score_mismatch_is_not_pressed(monkeypatch):
-    b = FakeBoard()
-    _, code = go(monkeypatch, b, daily_json(optimalScore=99))
-    assert code == 0 and b.presses == []
-    assert b.banners[-1][1] == "error" and "differs" in b.banners[-1][0]
-
-
-def test_submit_timeout(monkeypatch):
-    b = FakeBoard()
-    _, code = go(monkeypatch, b)
-    assert code == 1 and len(b.presses) == 1
-    assert b.banners[-1] == ("Submit did not complete; check the page.", "error")
-
-
-def test_browser_closed_while_waiting_for_submit(monkeypatch):
-    b = FakeBoard()
-    real_wait = b.wait
-    b.wait = lambda s: False if s == play_mod.SUBMIT_POLL else real_wait(s)
-    _, code = go(monkeypatch, b)
-    assert code == play_mod.CLOSED_EXIT

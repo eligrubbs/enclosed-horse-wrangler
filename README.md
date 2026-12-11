@@ -94,12 +94,20 @@ horse play [--date YYYY-MM-DD] [--bonus] [--weekly] [--dry-run] [--time-limit S]
   weekly), translates and solves it, and submits the walls anonymously only if our score equals
   the site's optimal score. `--dry-run` prints the grid, score and the walls (site indices) it
   would submit, without submitting. Unsupported puzzles (e.g. Costly Walls) exit 1.
-  `--interactive` opens the puzzle in a visible browser, shows a centred "horse solver thinking"
-  dialog with a spinner while the HiGHS solver runs (for at least 3 seconds), then removes it, clears the board, clicks the
-  final walls onto it and shows a banner (optimal, not proven, or a warning if our score differs
-  from the site's optimal). If our score equals the site's optimal and the level isn't already submitted, it
-  then shrinks a red box onto the site's own Submit button and presses it (confirming the "unused walls" tip
-  if shown; it never uses the API directly). Press Esc while the box shrinks to cancel. With `--dry-run` it
-  draws but doesn't press. If anything doesn't match, nothing is pressed and the card says why. After a
-  successful submit the site's Results is left up; the browser stays open until you close it or press
-  Ctrl-C. Exit 1 if the submit fails or doesn't complete. `--time-limit` still applies.
+  `--interactive` is a session in a visible browser. It opens the requested puzzle and then follows
+  you around the site (Prev/Next, the bonus, community levels) until you close the browser or
+  press Ctrl-C. For each level it decides what to do and narrates it in the terminal:
+  an empty, unsubmitted level gets a centred "horse solver thinking" card (at least 3 seconds)
+  while the HiGHS solver runs, then the board is cleared and the walls are clicked on, and a
+  banner says optimal, not proven, or warns if our score differs from the site's optimal. If our
+  score equals the site's optimal it then shrinks a red box onto the site's own Submit button and
+  presses it (confirming the "unused walls" tip; never the API; Esc while the box shrinks
+  cancels). A level with walls already placed is left alone ("Current progress detected. click
+  Reset for the solver to take over."): press Reset (or `c`) and the solver takes over. An
+  already-submitted level is left alone too; after Reset it is solved and drawn but Submit is
+  never pressed ("puzzle already solved. Submit must be done manually this time."). A community
+  level is solved and drawn without Submit (it has no verified best-result). Unsupported modes
+  get a card and nothing else. Navigating away cancels a running solve. With `--dry-run` it
+  draws but never presses Submit. `--time-limit` applies to each solve. Exit code: 0 when you
+  close the browser (the normal end of a session), 130 on Ctrl-C, 1 if the puzzle can't be
+  fetched or translated.

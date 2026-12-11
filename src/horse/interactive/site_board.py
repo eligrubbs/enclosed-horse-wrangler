@@ -152,6 +152,30 @@ _UNICORN_BUTTON = "#playButtons canvas >> nth=-1"
 _BONUS_INTRO_GO = "#bonusGoBtnWrap canvas"
 
 _OVERLAYS = ("#welcomeOverlay", "#weeklyIntroOverlay")
+_OVERLAY_BUTTONS = tuple(f"{sel} canvas" for sel in _OVERLAYS) + (_BONUS_INTRO_GO,)
+
+
+def dismiss_overlays(page: Any, buttons: tuple[str, ...] = _OVERLAY_BUTTONS,
+                     timeout: float | None = None) -> list[str]:
+    """Click away the help, weekly-intro and bonus "Let's Go!" overlays that are showing.
+
+    Returns the selectors clicked. With a `timeout` (seconds) a click that fails (the overlay
+    went away meanwhile) is skipped instead of raised.
+    """
+    clicked = []
+    for sel in buttons:
+        if page.locator(sel).count():
+            try:
+                if timeout is None:
+                    page.click(sel)
+                else:
+                    page.click(sel, timeout=timeout * 1000)
+            except Exception:
+                if timeout is None:
+                    raise
+                continue
+            clicked.append(sel)
+    return clicked
 
 
 def cell_center(box: dict, rows: int, cols: int, site_index: int) -> tuple[float, float]:
@@ -197,6 +221,10 @@ class SiteBoard:
     def retarget(self, level_id: str | None, rows: int, cols: int) -> None:
         """Point the board at another level of the same page (after the user navigated)."""
         self.level_id, self.rows, self.cols = level_id, rows, cols
+
+    def dismiss_overlays(self) -> list[str]:
+        """After a reload: close the help / weekly intro / bonus intro overlays if showing."""
+        return dismiss_overlays(self.page, timeout=3.0)
 
     def watch_dialogs(self) -> None:
         """Record and dismiss the page's `alert(...)`s (the site alerts when a submit fails)."""
@@ -327,8 +355,7 @@ def _switch_to_bonus(page: Any, level: SiteLevel, timeout: float) -> None:
     except Exception as e:
         raise RuntimeError(f"The bonus {level.id!r} did not open after pressing the unicorn "
                            "button.") from e
-    if page.locator(_BONUS_INTRO_GO).count():
-        page.click(_BONUS_INTRO_GO)
+    dismiss_overlays(page, (_BONUS_INTRO_GO,))
 
 
 def open_level(page: Any, level: SiteLevel, timeout: float = 20.0, settle: float = 1.5,
@@ -355,9 +382,7 @@ def open_level(page: Any, level: SiteLevel, timeout: float = 20.0, settle: float
         page.goto(url, wait_until="domcontentloaded")
         _wait_loaded(page, level.id, url, timeout)
         switch = False
-    for sel in _OVERLAYS:
-        if page.locator(sel).count():
-            page.click(f"{sel} canvas")
+    dismiss_overlays(page, tuple(f"{sel} canvas" for sel in _OVERLAYS))
     time.sleep(settle)
     if switch:
         _switch_to_bonus(page, level, timeout)

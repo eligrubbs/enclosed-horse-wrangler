@@ -1,29 +1,26 @@
 """`horse play --interactive`: a thinking dialog on the site while a worker solves, then the answer."""
 import math
-import threading
 import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from horse.interactive.animator import Animator, Board
-from horse.interactive.buffer import Frame, FrameBuffer
+from horse.interactive.animator import Board
+from horse.interactive.buffer import Frame
+from horse.interactive.events import EventBridge
 from horse.interactive.site_board import open_level
 from horse.scraper.translate import SiteLevel, cell_to_site_index
 from horse.solver.game import Game
 from horse.solver.solution import Solution
-from horse.solver.solver import solve
 
 MIN_THINKING = 3.0
 """Seconds the thinking dialog stays up at least, even when the solver is quicker."""
-
-CLOSE_POLL = 0.5
-"""Seconds between checks of whether the user closed the page."""
 
 SOLVE_POLL = 0.2
 """Seconds between checks of the solver thread (and of the browser) while thinking."""
 
 CLOSED_EXIT = 130
-"""Exit code when the browser is closed before the answer is drawn, as for Ctrl-C."""
+"""What `Session.run` returns when the browser is closed. `play_interactive` maps it to 0:
+closing the window is how an interactive session normally ends (Ctrl-C is 130)."""
 
 
 SUBMIT = "#playButtons canvas >> nth=1"
@@ -78,21 +75,6 @@ def thinking_text(level: SiteLevel) -> str:
     return f"horse solver thinking: day {level.number}"
 
 
-def _worker(game: Game, cols: int, time_limit: float, buffer: FrameBuffer,
-            holder: list[Solution | None]) -> None:
-    start = time.monotonic()
-    try:
-        solution = solve(game, time_limit=time_limit, backend="highs")
-    except Exception as exc:  # the main thread must always be released
-        buffer.finish(None, False, f"Solver failed: {exc}")
-        return
-    if solution is None:
-        buffer.finish(None, False, "No enclosure found.")
-        return
-    holder.append(solution)
-    buffer.finish(final_frame(solution, game, cols, time.monotonic() - start), solution.optimal)
-
-
 def _hide_quietly(board: ThinkingBoard) -> None:
     try:
         board.hide_thinking()
@@ -117,80 +99,39 @@ def _wait(board: ThinkingBoard, seconds: float) -> None:
 
 
 def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: float,
-                     leave_open: bool = True,
                      emit: Callable[[str], None] = print,
                      open_board: Callable[..., ThinkingBoard] = open_level,
                      sleep: Callable[[float], None] = time.sleep,
                      clock: Callable[[], float] = time.monotonic,
                      min_thinking: float = MIN_THINKING,
                      submit: bool = True,
-                     submit_timeout: float = SUBMIT_TIMEOUT) -> int:
-    """Show a thinking dialog while solving, draw the final answer, then press Submit.
+                     submit_timeout: float = SUBMIT_TIMEOUT,
+                     make_bridge: Callable[[Any], Any] = EventBridge) -> int:
+    """Open the level, then follow the user around the site until the browser is closed.
 
-    Submit is pressed (on the site's own button, never the API) only if the answer is drawn,
-    its score equals the site's optimal, the level isn't submitted yet and `submit` is True.
-    Otherwise the card says why and the page is left to the user.
+    The event bridge is created first (its init script and binding only apply to loads that
+    come after it). The session then decides per level whether to solve, wait for Reset or only
+    draw; see `horse.interactive.session`. Submit is pressed (on the site's own button, never
+    the API) only by the Step 11 rules and only if `submit` is True.
+
+    Returns 0 when the browser is closed (the normal way to end), or the failure code of an
+    error. Ctrl-C raises KeyboardInterrupt (the CLI turns it into 130). `game` is the first level's
+    (already validated by `play`); the session builds each level's game itself.
     """
+    from horse.interactive.session import Session
+    bridge = make_bridge(client.page)
     try:
         board = open_board(client.page, level)
     except Exception:
         if _page_gone(client.page):
             emit("Browser closed; stopping.")
-            return CLOSED_EXIT
+            return 0
         raise
-    cols = len(level.map.split("\n")[0])
-    buffer = FrameBuffer()
-    solutions: list[Solution | None] = []
-    try:
-        board.reset()
-        board.show_thinking(thinking_text(level))
-        shown_at = clock()
-        # Daemon: if the user quits, a solve still running must not keep the program alive.
-        thread = threading.Thread(target=_worker, args=(game, cols, time_limit, buffer, solutions),
-                                  daemon=True)
-        thread.start()
-        while thread.is_alive():
-            _wait(board, SOLVE_POLL)  # also notices the browser being closed
-        # A fast solve still gets a few seconds of thinking on screen.
-        remaining = min_thinking - (clock() - shown_at)
-        if remaining > 0:
-            _wait(board, remaining)
-        board.hide_thinking()
-        # The buffer holds only the final answer, so the animator clears the board and draws it.
-        Animator(board, buffer, game.budget, interval=0, sleep=sleep).run()
-    except KeyboardInterrupt:
-        _hide_quietly(board)
-        raise
-    except Exception as exc:
-        # Any Playwright error once the window is gone means the user closed it: stop.
-        if isinstance(exc, BrowserClosed) or not board.wait(0):
-            emit("Browser closed; stopping.")
-            return CLOSED_EXIT
-        raise
-
-    code = 0 if solutions else 1
-    if not solutions:
-        emit(buffer.message or "No solution found.")
-    else:
-        try:
-            code = _after_solve(board, level, game, solutions[0], cols, submit, emit,
-                                submit_timeout)
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            if isinstance(exc, BrowserClosed) or not board.wait(0):
-                emit("Browser closed; stopping.")
-                return CLOSED_EXIT
-            raise
-
-    if leave_open:
-        emit("Leave the browser open; close it or press Ctrl-C when done.")
-        try:
-            while board.wait(CLOSE_POLL):
-                pass
-        except KeyboardInterrupt:
-            pass
-    return code
+    session = Session(board, bridge, client, time_limit, emit=emit, clock=clock, sleep=sleep,
+                      min_thinking=min_thinking, submit=submit, submit_timeout=submit_timeout)
+    emit("Following you around the site; close the browser or press Ctrl-C to stop.")
+    code = session.run()
+    return 0 if code == CLOSED_EXIT else code
 
 
 def _after_solve(board: Any, level: SiteLevel, game: Game, solution: Solution, cols: int,

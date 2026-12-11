@@ -368,3 +368,17 @@ def test_is_submitted_and_visible_and_hide_banner():
     assert board.visible("#o") is True and page.evals[-1][1] == "#o"
     board.hide_banner()
     assert page.evals[-1][1] == BANNER_ID
+
+
+def test_board_dismisses_showing_overlays_after_a_reload():
+    class Page(FlowPage):
+        def click(self, sel, timeout=None):
+            if sel == "#weeklyIntroOverlay canvas":
+                raise TimeoutError()  # went away meanwhile: skipped, not raised
+            self.log.append(("click", sel, timeout))
+
+    page = Page("x", counts={"#welcomeOverlay canvas": 1, "#weeklyIntroOverlay canvas": 1,
+                             "#bonusGoBtnWrap canvas": 1})
+    board = SiteBoard(page, 2, 2)
+    assert board.dismiss_overlays() == ["#welcomeOverlay canvas", "#bonusGoBtnWrap canvas"]
+    assert SiteBoard(Page("x"), 2, 2).dismiss_overlays() == []

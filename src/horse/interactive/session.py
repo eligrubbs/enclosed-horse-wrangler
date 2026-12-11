@@ -73,6 +73,14 @@ def decide(state: LevelState, level: SiteLevel | None, unsupported: str | None,
     return Action(True, submit_allowed=True)
 
 
+def describe_level(level: SiteLevel) -> str:
+    """One line for the terminal: which level is on the board now."""
+    number = f" #{level.number}" if level.kind != "community" and level.number else ""
+    return (f"Level opened: {level.kind}{number} {level.date or ''} {level.name!r} "
+            f"(id {level.id}), budget {level.budget}, site optimal {level.optimal_score}"
+            ).replace("  ", " ")
+
+
 def game_for_level(level: SiteLevel) -> Game:
     """The solver's game for a level. Raises UnsupportedLevel, ValueError or GameFileError."""
     text = to_game_text(level)
@@ -195,6 +203,7 @@ class Session:
 
     def _on_navigation(self, state: LevelState, trigger: str) -> None:
         self._cancel()
+        self.board.dismiss_overlays()  # a reload can bring the help or bonus intro back
         self.state = state
         self.level = self.game = self.unsupported = None
         try:
@@ -207,6 +216,9 @@ class Session:
         if self.level is not None:
             rows = self.level.map.split("\n")
             self.board.retarget(self.level.id, len(rows), len(rows[0]))
+            self.emit(describe_level(self.level))
+        else:
+            self.emit(f"Level opened: {state.kind} {state.id or state.page_id}")
         self._act(decide(state, self.level, self.unsupported, trigger))
 
     def _on_reset(self) -> None:
@@ -223,6 +235,7 @@ class Session:
     def _act(self, action: Action) -> None:
         self.action = action
         if action.solve and self.level is not None and self.game is not None:
+            self.emit(f"Solving (time limit {self.time_limit:g}s)...")
             self._seq += 1
             self.job = SolveJob(self._seq, self.game, self.time_limit).start()
             self.board.show_thinking(thinking_text(self.level))

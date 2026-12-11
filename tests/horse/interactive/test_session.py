@@ -139,6 +139,10 @@ class FakeBoard:
     def page_level(self):
         return self.page
 
+    def dismiss_overlays(self):
+        self.log.append("dismiss")
+        return []
+
     def retarget(self, level_id, rows, cols):
         self.targets.append((level_id, rows, cols))
 
