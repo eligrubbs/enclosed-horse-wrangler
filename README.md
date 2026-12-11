@@ -4,6 +4,23 @@ I was tired being only 1 or 2 points off the optimal solution on the daily [encl
 
 A solver for the https://enclose.horse web game.
 
+## See it in action
+
+`horse play --interactive` opens the game in a browser, solves the puzzle on screen, places the walls and presses Submit for you.
+
+<table>
+  <tr>
+    <th>Daily: best possible score</th>
+    <th>Bonus (Lovebirds): best possible score</th>
+    <th>Community level: solver-optimal</th>
+  </tr>
+  <tr>
+    <td><img src="docs/media/daily.gif" width="280" alt="The solver enclosing the horse on the 2026-12-05 daily and submitting a perfect 93"></td>
+    <td><img src="docs/media/bonus.gif" width="280" alt="The solver enclosing two horses together on the 2026-12-05 Lovebirds bonus and submitting a perfect 96"></td>
+    <td><img src="docs/media/community.gif" width="280" alt="The solver enclosing the horse on the community level Bagua Square for a score of 346"></td>
+  </tr>
+</table>
+
 ## About
 
 This web game lets you solve daily puzzles where the object is to enclose the horse using a fixed budget of walls to prevent it from wandering off into the outside world.

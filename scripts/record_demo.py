@@ -90,7 +90,9 @@ class Recorder:
         except Exception:
             return
         for b in boxes:
-            if b:
+            # Full-viewport backdrops (the Results overlay) would blow the crop up to the whole
+            # window, ad strip included: only boxes narrower than the viewport count.
+            if b and b[2] - b[0] < 0.9 * VIEWPORT["width"]:
                 self.rect = list(b) if self.rect is None else [
                     min(self.rect[0], b[0]), min(self.rect[1], b[1]),
                     max(self.rect[2], b[2]), max(self.rect[3], b[3])]
@@ -147,7 +149,7 @@ class Recorder:
                     shown = False
                 if shown and rec.results_at is None:
                     rec.results_at = time.time()
-                    rec.grow(self.page, ["#resultsOverlay"])
+                    rec.grow(self.page, ["#resultsOverlay .wiggly-modal-content"])
                     print("  event results modal", flush=True)
                 if rec.results_at and time.time() - rec.results_at >= rec.tail:
                     rec.end = rec.results_at + rec.tail
@@ -188,8 +190,8 @@ def build_gif(ffmpeg: str, video: Path, out: Path, spans: list[tuple[float, floa
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--date", metavar="YYYY-MM-DD", help="a daily level (default: today)")
     which = ap.add_mutually_exclusive_group()
-    which.add_argument("--date", metavar="YYYY-MM-DD", help="a daily level (default: today)")
     which.add_argument("--bonus", action="store_true", help="the bonus of --date (default today)")
     which.add_argument("--community", metavar="ID", help="a community level id")
     ap.add_argument("--profile", required=True, type=Path, help="browser profile dir (no default)")
