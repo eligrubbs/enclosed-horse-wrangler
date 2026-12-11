@@ -18,7 +18,9 @@ minified bundle, so some answers below come from reading that code and were then
 - **Bonus round** is played inside its daily's page, not on its own URL. The bonus id comes from the API
   (`bonusId` in `__DAILY_LEVELS__` / `/daily/{date}`; `/daily/bonus/<dailyId>` returns the bonus level).
   - Once the daily is in `enclose_submissions`, the pink unicorn button (the last canvas in `#playButtons`; the
-    2nd and 3rd are zero-size placeholders on that page) switches the board in-page. If the daily is not
+    2nd and 3rd are zero-size placeholders on that page) switches to the bonus with a full reload of
+    `/play/<date>?bonus=1`, whose URL is then `replaceState`d back to `/play/<date>` (see "Navigation and level
+    state"); only the back arrow out of the bonus is in-page. If the daily is not
     submitted the button does nothing useful: the bonus is locked.
   - `window.__LEVEL__` stays the **daily's** (`BgFRfL`), the URL stays `/play/<date>`.
   - Signals the bonus is active: the page `h1` changes from "How to Play enclose.horse" to
@@ -234,3 +236,98 @@ API to be about a second or two (not measured; the real POST was never sent).
 - Site indices equal the API's `map` indices (verified, see MAP_FORMAT.md): `idx = row * cols + col`. The
   daily map is 18x18 and has no pre-placed `W`s; if a map has any, they are stone cells you cannot click.
 - Viewport 1280x900 puts the whole board on screen. A resize event re-fits the canvas, so recompute the box.
+
+## Navigation and level state
+
+Probed 2026-12-11, headless, route guard installed before any navigation (it aborted only Cloudflare's
+`POST /cdn-cgi/rum` beacons; no `/submit` was ever attempted). Scratch profile for anything that placed walls; the real
+profile only for submitted dailies, with `enclose_progress` and `enclose_submissions` saved first and restored
+byte-for-byte afterwards (checked equal after every run, and the board showed the submission again). Scripts in the
+step 12 scratchpad.
+
+**Prev / Next are plain links and a full page load.** The navbar has `<a class="navbar-nav-arrow" href="/play/<date>">`
+("< Prev", "Next >"; none on community levels). Clicking one reloads the document: a new `load` event, a fresh JS
+context (`window` markers set by an init script are new), `__LEVEL__` is the new level (`umOW_Q` -> `BgFRfL`, budget
+5 -> 14), the URL changes, and `boot`, `daily/<date>` are fetched again. `history.pushState` is never called. The page does
+`history.replaceState(null, '', '/play/<date>')` once on every load, and `popstate` fires only for browser Back.
+So the hookable events are `page.on("load")` / `framenavigated`, and an `add_init_script` (runs again on every
+navigation) that reports `location.href` on `pageshow`. Anything held in page JS is lost; any Python-side state
+must be re-derived from `__LEVEL__` after each load.
+
+**Community levels.**
+- Listed at `/levels` (menu: "Browse Levels"); the page calls
+  `GET api.enclose.horse/api/community/levels?sort=most_played&period=week&page=1&limit=24`
+  (in-page `fetch` only), returning `{levels: [{id, map, budget, name, createdAt, creatorName, playCount, upvotes,
+  downvotes, cols, rows, yourVote, bonusType, hasBonus}]}`. Cards are `div.level-card`, not links; clicking one does a
+  full load of `/play/<id>` (e.g. `/play/3FQoFL`, no bonus; `/play/kx7-R_`, `hasBonus: true`, lovebirds).
+  Opening `/play/<id>` directly works too.
+- `__LEVEL__` keys: `id, map, budget, name, description, creatorName, playCount, createdAt, hasBonus, bonusType`.
+  **No `optimalScore`, no `isDaily`/`isWeekly`, no number or date.** `GET /levels/<id>` has the same keys. So a
+  community level never has a known optimum, only whatever our solver finds.
+- `SiteLevel.from_json(raw, kind)` cannot take it: `kind` must be daily/weekly/bonus and it raises
+  `ValueError("Level has no number or date; ...")` for all three (tried on the live JSON). It needs a
+  `kind="community"` path (number 0, date "", `optimal_score=None`) or a separate builder.
+  `bonusType` on a community level describes its bonus, not its own mode (the level itself is plain).
+- A community level with `hasBonus` shows the unicorn button too (4 canvases, last 60x44) and
+  `GET /api/daily/bonus/<communityId>` returns its bonus (`{id: "EUH6bb", map, budget, bonusType, ...}`).
+  `__DAILY_LEVELS__` does not list it, so the bonus id comes only from that fetch.
+
+**A submitted puzzle (BgFRfL).**
+- The board shows `enclose_submissions[id].walls` (14 walls, "Walls: 0/14", score 160). There is no `enclose_progress`
+  entry for it at all (`__LEVEL__.id` absent from the map), also not after a reload.
+- Reset (`#playButtons canvas` nth 0) **does clear the board** ("Walls: 14/14", score N/A, "Your Solution" link appears).
+  `c` does the same. **Nothing is written**: `enclose_progress` gets no `BgFRfL` entry and `enclose_submissions` is
+  untouched.
+- Walls **can be placed** afterwards (one click -> "13/14", the stone is drawn), and removed again. Still nothing is written
+  to `enclose_progress`, so `read_walls` returns an empty set although walls are on the board. For a submitted level
+  count walls from the DOM: `Number(#wallsBudget) - Number(#wallsUsed)` (same formula works everywhere), and the cell
+  positions only from the canvas. A reload shows the submission walls again.
+- The Submit button stays "Results" throughout (screenshots `u1_0_submitted.png`, `u1_1_after_reset.png`,
+  `u1_2_one_wall.png` in the scratchpad); it was not pressed. Does Reset/`c` re-arm it? No evidence it does.
+- Consequence: on a submitted level do not wait for "walls drawn" via localStorage; the user's `c` is the only
+  sign the board was cleared, and the board is cleared on screen only (the submission is intact).
+
+**Bonus switch.**
+- The unicorn button (last canvas, nth -1) does **not** switch in place here: it triggers a full reload to
+  `/play/<date>?bonus=1`, whose script immediately `replaceState`s the URL back to `/play/<date>` (so `location.href`
+  never shows `?bonus=1` once settled; an init script sees `replaceState(..., "?bonus=1")` first). It happened every
+  time, also after a 5 s wait. `__LEVEL__` stays the daily's.
+- The bonus data is **not** on `window` or in the DOM. The page itself fetches
+  `GET /api/daily/bonus/<dailyId>` (`{id, map, budget, bonusType, optimalScore}`, e.g. `sfvOD1`, 16, lovebirds, 165).
+  The bonus id (but nothing else) is in `__DAILY_LEVELS__.find(d => d.id === __LEVEL__.id).bonusId`. So fetch
+  `/api/daily/bonus/<dailyId>` ourselves from the page (GET, same origin rules).
+- Back arrow (unicorn button becomes an arrow, same position) is **in place**: no reload, no fetch, no history
+  event, the `h1` goes from "How to Play - Lovebirds" back to "How to Play enclose.horse", the budget 16 -> 14.
+  Hook it with a `MutationObserver` on `document.body` (`childList, characterData, subtree`; one on the `h1`
+  element itself saw nothing, the element is replaced) and compare `h1`. Switching forward is a load.
+- Direct `/play/<date>?bonus=1` on a profile whose daily is submitted opens the bonus too.
+
+**Which level is being played now.** One expression (tested on daily, weekly, community, bonus and a submitted daily;
+returns `null` until the board exists):
+
+```js
+(() => {
+  const L = window.__LEVEL__; if (!L || !document.getElementById('game')) return null;
+  const h1 = document.querySelector('h1');
+  const bonus = !!h1 && /^How to Play\s+-/.test(h1.textContent);
+  const d = (window.__DAILY_LEVELS__ || []).find(x => x.id === L.id);
+  const id = bonus ? (d ? d.bonusId : null) : L.id;      // null: community bonus, id needs the fetch above
+  const kind = bonus ? 'bonus' : L.isDaily ? 'daily' : L.isWeekly ? 'weekly' : 'community';
+  const J = k => { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch (e) { return {}; } };
+  const prog = J('enclose_progress')[id], sub = J('enclose_submissions')[id];
+  const onBoard = Number(wallsBudget.innerText) - Number(wallsUsed.innerText);
+  return {id, kind, pageId: L.id, submitted: !!sub, progressWalls: prog ? prog.walls.length : null,
+          submissionWalls: sub ? sub.walls.length : null, onBoard};
+})()
+```
+
+Reading it: `onBoard === 0` means empty; `progressWalls > 0` means in-progress walls; `submitted && progressWalls === null`
+means the board shows the submission (`onBoard === submissionWalls`), and `submitted` with `onBoard` different
+means the user has reset or edited it. Results: daily `{id: BgFRfL, kind: daily, submitted: true, onBoard: 14}`;
+bonus `{id: sfvOD1, kind: bonus, pageId: BgFRfL, submitted: false, progressWalls: 0}`; after Reset on the submitted
+daily `onBoard: 0`, still `submitted: true`.
+
+**Reset and `c` listeners fire first.** Document and window capture listeners for `pointerdown`, `mousedown`, `mouseup`
+and `click` on the Reset canvas, and for `keydown` `c`, all ran before the site cleared anything (the walls in
+`enclose_progress` were still 2 in every logged event; after the sequence 0). The site's handler is therefore
+always later; a capture listener sees the board before the clear.
