@@ -19,6 +19,16 @@ MIN_THINKING = 3.0
 CLOSE_POLL = 0.5
 """Seconds between checks of whether the user closed the page."""
 
+SOLVE_POLL = 0.2
+"""Seconds between checks of the solver thread (and of the browser) while thinking."""
+
+CLOSED_EXIT = 130
+"""Exit code when the browser is closed before the answer is drawn, as for Ctrl-C."""
+
+
+class BrowserClosed(Exception):
+    """The user closed the browser."""
+
 
 def final_frame(solution: Solution, game: Game, cols: int, elapsed: float) -> Frame:
     """The solver's answer as a frame. Bound equals the objective when proven optimal."""
@@ -40,6 +50,9 @@ class ThinkingBoard(Board, Protocol):
 
     def hide_thinking(self) -> None:
         """Remove that dialog."""
+
+    def wait(self, seconds: float) -> bool:
+        """Wait while the browser stays responsive. False once it has been closed."""
 
 
 def thinking_text(level: SiteLevel) -> str:
@@ -73,12 +86,20 @@ def _hide_quietly(board: ThinkingBoard) -> None:
         pass
 
 
-def _wait_until_closed(page: Any, sleep: Callable[[float], None]) -> None:
+def _page_gone(page: Any) -> bool:
+    """True if the user closed the browser (or Ctrl-C took it down with us)."""
     try:
-        while not page.is_closed():
-            sleep(CLOSE_POLL)
-    except Exception:  # context or browser already gone
-        pass
+        if page.is_closed():
+            return True
+        page.wait_for_timeout(0)
+        return False
+    except Exception:
+        return True
+
+
+def _wait(board: ThinkingBoard, seconds: float) -> None:
+    if not board.wait(seconds):
+        raise BrowserClosed
 
 
 def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: float,
@@ -92,30 +113,42 @@ def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: floa
 
     Never submits; the human presses Submit.
     """
-    page = client.page
-    board = open_board(page, level)
+    try:
+        board = open_board(client.page, level)
+    except Exception:
+        if _page_gone(client.page):
+            emit("Browser closed; stopping.")
+            return CLOSED_EXIT
+        raise
     cols = len(level.map.split("\n")[0])
     buffer = FrameBuffer()
     solutions: list[Solution | None] = []
-    board.reset()
-    board.show_thinking(thinking_text(level))
-    shown_at = clock()
-    thread = threading.Thread(target=_worker, args=(game, cols, time_limit, buffer, solutions),
-                              daemon=True)
-    thread.start()
     try:
+        board.reset()
+        board.show_thinking(thinking_text(level))
+        shown_at = clock()
+        # Daemon: if the user quits, a solve still running must not keep the program alive.
+        thread = threading.Thread(target=_worker, args=(game, cols, time_limit, buffer, solutions),
+                                  daemon=True)
+        thread.start()
         while thread.is_alive():
-            thread.join(0.2)  # a timeout keeps Ctrl-C deliverable
+            _wait(board, SOLVE_POLL)  # also notices the browser being closed
         # A fast solve still gets a few seconds of thinking on screen.
         remaining = min_thinking - (clock() - shown_at)
         if remaining > 0:
-            sleep(remaining)
+            _wait(board, remaining)
+        board.hide_thinking()
+        # The buffer holds only the final answer, so the animator clears the board and draws it.
+        Animator(board, buffer, game.budget, interval=0, sleep=sleep).run()
     except KeyboardInterrupt:
         _hide_quietly(board)
         raise
-    board.hide_thinking()
-    # The buffer holds only the final answer, so the animator clears the board and draws it.
-    Animator(board, buffer, game.budget, interval=0, sleep=sleep).run()
+    except Exception as exc:
+        # Any Playwright error once the window is gone means the user closed it: stop.
+        if isinstance(exc, BrowserClosed) or not board.wait(0):
+            emit("Browser closed; stopping.")
+            return CLOSED_EXIT
+        raise
 
     if not solutions:
         emit(buffer.message or "No solution found.")
@@ -132,14 +165,18 @@ def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: floa
                        f"{level.optimal_score}")
         if warning:
             emit(warning + "; check before submitting.")
-            board.show_banner(warning + ". Check before submitting.", "error")
+            try:
+                board.show_banner(warning + ". Check before submitting.", "error")
+            except Exception:  # closed in the meantime; the leave-open wait below notices
+                pass
         else:
             emit(f"Matches the site's optimal score {level.optimal_score}. Press Submit in the browser.")
 
     if leave_open:
         emit("Leave the browser open; close it or press Ctrl-C when done.")
         try:
-            _wait_until_closed(page, sleep)
+            while board.wait(CLOSE_POLL):
+                pass
         except KeyboardInterrupt:
             pass
     return 0 if solutions else 1

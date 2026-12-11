@@ -20,10 +20,19 @@ class FakePage:
 
 
 class FakeBoard:
-    def __init__(self):
+    def __init__(self, open_for: int | None = None):
         self.walls: set[int] = set()
         self.banners: list[tuple[str, str]] = []
-        self.events: list[str] = []
+        self.events: list = []
+        self.open_for = open_for
+        """How many more waits until the user "closes the browser"; None = never."""
+
+    def wait(self, seconds):
+        self.events.append(("wait", seconds))
+        if self.open_for is None:
+            return True
+        self.open_for -= 1
+        return self.open_for >= 0
 
     def show_thinking(self, text):
         self.events.append("show")
@@ -123,7 +132,7 @@ def test_interactive_solver_exception(board, monkeypatch):
     client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
     assert code == 1 and client.calls == []
     assert board.banners[-1] == ("Solver failed: kaput", "error")
-    assert board.events == ["show", "hide"]
+    assert [e for e in board.events if isinstance(e, str)] == ["show", "hide"]
 
 
 def test_thinking_shown_before_solve_finishes(board, monkeypatch):
@@ -178,19 +187,50 @@ def test_thinking_dialog_stays_up_for_the_minimum(monkeypatch):
     b = FakeBoard()
     now = [100.0]  # a fake clock the solve barely moves
 
-    def sleep(s):
-        b.events.append(("sleep", s))
-
     real = play_mod.play_interactive
 
     def play(*a, **kw):
-        kw.update(leave_open=False, sleep=sleep, clock=lambda: now[0], min_thinking=3.0,
+        kw.update(leave_open=False, clock=lambda: now[0], min_thinking=3.0,
                   open_board=lambda page, level, *a, **k: b)
         return real(*a, **kw)
 
     monkeypatch.setattr(play_mod, "play_interactive", play)
     run(json.loads((FIXTURES / "daily_0001.json").read_text()))
     ev = b.events
-    waits = [e for e in ev if isinstance(e, tuple) and e[0] == "sleep"]
-    assert waits and waits[0][1] == 3.0
+    waits = [e for e in ev if isinstance(e, tuple) and e[0] == "wait" and e[1] == 3.0]
+    assert len(waits) == 1
     assert ev.index("show") < ev.index(waits[0]) < ev.index("hide") < ev.index("click")
+
+
+def _play_with(monkeypatch, b, **extra):
+    real = play_mod.play_interactive
+
+    def play(*a, **kw):
+        kw.update(sleep=lambda s: None, open_board=lambda page, level, *x, **k: b, **extra)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(play_mod, "play_interactive", play)
+
+
+def test_closing_the_browser_while_thinking_stops_everything(monkeypatch, capsys):
+    b = FakeBoard(open_for=0)  # closed at the first check
+    _play_with(monkeypatch, b, leave_open=True)
+    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+    assert code == play_mod.CLOSED_EXIT
+    assert "click" not in b.events and client.calls == []
+    assert "Browser closed" in capsys.readouterr().out
+
+
+def test_closing_the_browser_after_the_answer_ends_the_program(monkeypatch):
+    b = FakeBoard()
+    _play_with(monkeypatch, b, leave_open=True, min_thinking=0)
+    real_wait = b.wait
+
+    def wait(seconds):  # open while solving and drawing, closed once we wait to finish
+        if seconds == play_mod.CLOSE_POLL:
+            return False
+        return real_wait(seconds)
+
+    b.wait = wait
+    client, code = run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+    assert code == 0 and len(b.walls) == 10 and client.calls == []

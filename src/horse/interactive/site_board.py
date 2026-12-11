@@ -117,6 +117,20 @@ class SiteBoard:
         if walls:
             raise RuntimeError(f"Reset left {len(walls)} walls on the board.")
 
+    def wait(self, seconds: float) -> bool:
+        """Wait, letting Playwright handle browser events meanwhile. False once the page is gone.
+
+        A plain `time.sleep` would never notice the user closing the window: the sync API
+        only learns of it while one of its own calls is running.
+        """
+        try:
+            if self.page.is_closed():
+                return False
+            self.page.wait_for_timeout(seconds * 1000)
+            return not self.page.is_closed()
+        except Exception:  # the page, context or browser has been closed
+            return False
+
     def read_walls(self) -> set[int] | None:
         try:
             walls = self.page.evaluate(_WALLS_JS)

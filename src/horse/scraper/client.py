@@ -98,12 +98,20 @@ class SiteClient:
         return self
 
     def __exit__(self, *exc: object) -> None:
+        # Best effort: Ctrl-C in a terminal also reaches the browser, and the user may have
+        # closed its window, so the context can already be gone. That is not an error.
         if self._context is not None:
-            self._context.close()
+            try:
+                self._context.close()
+            except Exception:
+                pass
             self._context = None
             self._page = None
         if self._playwright is not None:
-            self._playwright.stop()
+            try:
+                self._playwright.stop()
+            except Exception:
+                pass
             self._playwright = None
 
     def _open_browser(self) -> None:

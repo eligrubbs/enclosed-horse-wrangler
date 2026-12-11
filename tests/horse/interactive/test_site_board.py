@@ -122,3 +122,23 @@ def test_open_level_wrong_id():
 
     with pytest.raises(RuntimeError, match="other"):
         open_level(P(), level(), timeout=0.1)
+
+
+class _WaitPage:
+    def __init__(self, closed=False, raises=False):
+        self.closed, self.raises, self.waited = closed, raises, []
+
+    def is_closed(self):
+        return self.closed
+
+    def wait_for_timeout(self, ms):
+        if self.raises:
+            raise RuntimeError("Target page, context or browser has been closed")
+        self.waited.append(ms)
+
+
+def test_wait_pumps_playwright_and_reports_closing():
+    page = _WaitPage()
+    assert SiteBoard(page, 3, 3).wait(0.2) is True and page.waited == [200.0]
+    assert SiteBoard(_WaitPage(closed=True), 3, 3).wait(0.2) is False
+    assert SiteBoard(_WaitPage(raises=True), 3, 3).wait(0.2) is False
