@@ -2,6 +2,7 @@
 import time
 from typing import Any, Callable
 
+from horse.interactive.events import STATE_JS, LevelState
 from horse.scraper.translate import SITE_URL, SiteLevel
 
 INSET = 2.0
@@ -20,9 +21,32 @@ BANNER_COLOURS = {
 
 _WALLS_JS = """(levelId) => {
   const id = levelId || window.__LEVEL__.id;
-  const all = JSON.parse(localStorage.getItem('enclose_progress') || '{}');
-  return (all[id] || {walls: []}).walls;
+  const J = (k) => { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch (e) { return {}; } };
+  const prog = J('enclose_progress')[id], sub = J('enclose_submissions')[id];
+  return {
+    progress: prog ? prog.walls : null,
+    submission: sub ? sub.walls : null,
+    onBoard: Number(document.getElementById('wallsBudget').innerText)
+      - Number(document.getElementById('wallsUsed').innerText),
+  };
 }"""
+
+
+def pick_walls(data: dict) -> set[int] | None:
+    """The walls on the board, from `_WALLS_JS`'s answer.
+
+    The saved progress wins. A submitted level has none (the board shows the submission, and
+    Reset or new clicks write nothing), so then the page's counter decides: it matching the
+    submission means the board shows it, 0 means an empty board. Anything else is unknown.
+    """
+    if data["progress"] is not None:
+        return {int(w) for w in data["progress"]}
+    if data["submission"] is not None and data["onBoard"] == len(data["submission"]):
+        return {int(w) for w in data["submission"]}
+    if data["onBoard"] == 0:
+        return set()
+    return None
+
 
 _BANNER_JS = """([id, text, colour]) => {
   let el = document.getElementById(id);
@@ -225,11 +249,20 @@ class SiteBoard:
             return False
 
     def read_walls(self) -> set[int] | None:
+        """Wall cells of the played level, or None if they can't be told (see `pick_walls`)."""
         try:
-            walls = self.page.evaluate(_WALLS_JS, self.level_id)
-            return {int(w) for w in walls}
+            return pick_walls(self.page.evaluate(_WALLS_JS, self.level_id))
         except Exception:
             return None
+
+    def level_state(self) -> LevelState | None:
+        """Which level is on the board now; None until the board exists."""
+        raw = self.page.evaluate(STATE_JS)
+        return None if raw is None else LevelState.from_json(raw)
+
+    def page_level(self) -> dict:
+        """The page's `window.__LEVEL__` (the daily's while a bonus is shown)."""
+        return self.page.evaluate("() => window.__LEVEL__")
 
     def show_banner(self, text: str, kind: str) -> None:
         colour = BANNER_COLOURS.get(kind, BANNER_COLOURS["progress"])

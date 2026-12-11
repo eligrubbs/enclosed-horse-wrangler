@@ -1,7 +1,8 @@
 import pytest
 
 from horse.interactive.site_board import (
-    BANNER_ID, THINKING_ID, SiteBoard, cell_center, level_url, open_level)
+    BANNER_ID, THINKING_ID, SiteBoard, cell_center, level_url, open_level, pick_walls)
+from horse.interactive.events import LevelState
 from horse.scraper.translate import SiteLevel
 
 
@@ -73,13 +74,21 @@ def test_reset_presses_c_and_checks():
     page = FakePage([BOX], eval_result=[])
     SiteBoard(page, 2, 2).reset()
     assert page.presses == ["c"]
-    page = FakePage([BOX], eval_result=[3])
+    page = FakePage([BOX], eval_result=WALLS3)
     with pytest.raises(RuntimeError):
         SiteBoard(page, 2, 2).reset()
 
 
+def walls(progress=None, submission=None, on_board=0):
+    return {"progress": progress, "submission": submission, "onBoard": on_board}
+
+
+WALLS3 = walls(progress=[3], on_board=1)
+
+
 def test_read_walls():
-    assert SiteBoard(FakePage([BOX], eval_result=[4, 9]), 2, 2).read_walls() == {4, 9}
+    assert SiteBoard(FakePage([BOX], eval_result=walls([4, 9], on_board=2)), 2, 2
+                     ).read_walls() == {4, 9}
     assert SiteBoard(FakePage([BOX], fail_eval=True), 2, 2).read_walls() is None
 
 
@@ -197,8 +206,29 @@ def test_open_daily_and_weekly_use_their_own_ids():
         assert page.log == [("goto", url), ("wait", "abc")] and board.level_id == "abc"
 
 
+@pytest.mark.parametrize("data,expected", [
+    (walls(progress=[1, 2], submission=[5], on_board=1), {1, 2}),   # progress wins
+    (walls(progress=[], submission=[5, 6], on_board=2), set()),
+    (walls(submission=[5, 6], on_board=2), {5, 6}),                  # board shows submission
+    (walls(submission=[5, 6], on_board=0), set()),                   # cleared with Reset
+    (walls(submission=[5, 6], on_board=1), None),                    # edited after Reset
+    (walls(on_board=0), set()),
+    (walls(on_board=3), None),
+])
+def test_pick_walls(data, expected):
+    assert pick_walls(data) == expected
+
+
+def test_level_state_on_demand():
+    raw = {"id": "a", "kind": "daily", "pageId": "a", "submitted": True,
+           "progressWalls": None, "submissionWalls": 3, "onBoard": 3}
+    board = SiteBoard(FakePage([BOX], eval_result=raw), 2, 2)
+    assert board.level_state() == LevelState("a", "daily", "a", True, None, 3, 3)
+    assert SiteBoard(FakePage([BOX], eval_result=None), 2, 2).level_state() is None
+
+
 def test_read_walls_keyed_by_played_level():
-    page = FakePage([BOX], eval_result=[1])
+    page = FakePage([BOX], eval_result=walls([1], on_board=1))
     SiteBoard(page, 2, 2, "bon").read_walls()
     assert page.evals[0][1] == "bon"
     assert "levelId || window.__LEVEL__.id" in page.evals[0][0]
