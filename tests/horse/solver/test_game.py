@@ -13,6 +13,7 @@ from horse.solver.mode import GameMode
 
 GAMES_DIR = Path(__file__).parent / "games"
 VALID_DIR = GAMES_DIR / "valid"
+SOLVER_DIR = GAMES_DIR / "solver"
 INVALID_DIR = GAMES_DIR / "invalid"
 
 VALID_GAMES = sorted(VALID_DIR.glob("*.horse"))
@@ -48,13 +49,16 @@ INVALID_GAMES = [
     ("budget_not_a_number", "whole number"),
     ("budget_negative", "whole number"),
     ("header_after_portal_pair", "before portal pairs"),
+    ("comment_mid_grid", "only comments may follow"),
+    ("comment_before_headers", "only comments may follow"),
+    ("comment_before_portal_pairs", "only comments may follow"),
 ]
 
 
 def _file_rows(path: Path) -> list[str]:
     """The grid rows of a game file, read independently of the code under test."""
     lines = path.read_text().splitlines()
-    return [line for line in lines if not any(ch in line for ch in ":(")]
+    return [line for line in lines if line and not any(ch in line for ch in ":(#")]
 
 
 def _file_pairs(path: Path) -> list[tuple[int, int]]:
@@ -195,3 +199,38 @@ class TestPaddedLayout:
             expected[ia], expected[ib] = ib, ia
         # Every other cell links to 0 (the top-left border corner): "no partner".
         assert {p: q for p, q in enumerate(game._portal_links) if q} == expected
+
+
+# --------------------------------------------------------------------------- #
+# Trailing comments and saving
+# --------------------------------------------------------------------------- #
+def _state(game: Game) -> tuple:
+    """Everything that makes up a game, for comparing two of them."""
+    return (
+        game.width, game.height, bytes(game._cells), game._portal_links,
+        game._horse_cells, game.budget, game.mode, game.comments,
+    )
+
+
+class TestComments:
+    def test_comments_parsed(self):
+        game = Game(VALID_DIR / "trailing_comments.horse")
+        assert game.comments == ("A plain comment", "", " extra indent", "#double hash")
+
+    @each_valid_game
+    def test_comments_default_to_empty_tuple_without_hash_lines(self, path):
+        has_hash = any(line.strip().startswith("#") for line in path.read_text().splitlines())
+        assert bool(Game(path).comments) == has_hash
+
+
+class TestSave:
+    @pytest.mark.parametrize(
+        "path",
+        [*VALID_GAMES, *sorted(SOLVER_DIR.glob("*.horse"))],
+        ids=lambda p: f"{p.parent.name}-{p.stem}",
+    )
+    def test_save_then_load_round_trips(self, path, tmp_path):
+        game = Game(path)
+        out = tmp_path / "saved.horse"
+        game.save(out)
+        assert _state(Game(out)) == _state(game)

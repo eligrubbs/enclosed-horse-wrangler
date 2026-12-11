@@ -16,8 +16,14 @@ _H_
 ___
 Budget: 4       <- headers, any order, keys and values ignore case. Both required.
 Mode: Regular   <- Regular | Divorce | Breakup | Lovebirds (see horse/solver/mode.py)
-(0,2)           <- portal pairs last, one per line: flat 0-based file indices, row * width + col
+(0,2)           <- portal pairs, one per line: flat 0-based file indices, row * width + col
+# a comment     <- comments last
 ```
+
+Comments: a line starting with `#` begins the comment section, and every later line must
+also start with `#` (an error otherwise, so a comment can't sit in the grid, before the
+headers or before a portal pair). Blank lines are only allowed at the very end. The `#` and
+one following space are dropped when loading and re-added when saving.
 
 The mode fixes how many horses the grid must have: 1 for Regular, 2 for the others.
 Divorce and Breakup horses must be separable by walls; Lovebirds horses must be able

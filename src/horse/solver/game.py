@@ -31,6 +31,7 @@ class _ParsedGameData:
     horse_cells: set[int]
     budget: int
     mode: GameMode
+    comments: tuple[str, ...]
 
 
 class Game:
@@ -58,6 +59,7 @@ class Game:
         "height",
         "budget",
         "mode",
+        "comments",
         "_cells",
         "_portal_links",
         "_horse_cells",
@@ -75,6 +77,9 @@ class Game:
 
     mode: GameMode
     """game mode specified."""
+
+    comments: tuple[str, ...]
+    """trailing `#` lines of the file, each without its `#` and one following space."""
 
     _cells: bytearray
     """list of Cell types. Represenation includes Sentinel Border."""
@@ -109,6 +114,7 @@ class Game:
         """Take the internal game representation and instantiate this game."""
         self.width, self.height = data.width, data.height
         self.budget, self.mode = data.budget, data.mode
+        self.comments = data.comments
         self._cells = bytearray(data.cells)
 
         # id 0 is the top-left border corner.
@@ -190,6 +196,28 @@ class Game:
     def _to_rc(self, p: int) -> tuple[int, int]:
         return divmod(p, self.width)
 
+    def _to_file_idx(self, p: int) -> int:
+        """A padded cell id as a flat file index (no border). Inverse of the parser's translation."""
+        r, c = self._to_rc(p)
+        return (r - 1) * (self.width - 2) + (c - 1)
+
+    def save(self, path: Path):
+        """Write this game as a game file that loads back to an equal game."""
+        w = self.width
+        lines = [
+            "".join(Cell(self._cells[r * w + c]).char for c in range(1, w - 1))
+            for r in range(1, self.height - 1)
+        ]
+        lines.append(f"Budget: {self.budget}")
+        lines.append(f"Mode: {self.mode.value}")
+        # Each pair once, from its lower id: enumerate order also sorts by first index.
+        lines.extend(
+            f"({self._to_file_idx(p)},{self._to_file_idx(q)})"
+            for p, q in enumerate(self._portal_links) if q > p
+        )
+        lines.extend(f"# {c}" if c else "#" for c in self.comments)
+        Path(path).write_text("\n".join(lines) + "\n")
+
     def _load_game_file(self, path: Path):
         """Fill the grid with the contents of one game file."""
         data: _ParsedGameData = self._validate_game_file(path)
@@ -207,11 +235,13 @@ class Game:
         with open(path, 'r') as f:
             lines = f.readlines()
 
-        # validating logic. Sections, in order: grid rows, `Key: value` headers, portal pairs.
+        # validating logic. Sections, in order: grid rows, `Key: value` headers, portal pairs,
+        # then `#` comments. Comments are last so a `#` line never needs to be told apart from the rest.
         class ParseStage(IntEnum):
             GRID = 0
             HEADERS = 1
             PORTALS = 2
+            COMMENTS = 3
         stage = ParseStage.GRID
 
         cells: list = []
@@ -221,12 +251,26 @@ class Game:
         portal_cells_accounted_for: set[int] = set()
         portal_cells: set[int] = set()
         headers: dict[str, str] = {}
+        comments: list[str] = []
+        seen_blank = False  # blank lines are only fine at the very end, after the comments
 
-        for line in lines:
+        for line_no, line in enumerate(lines, start=1):
             _line = line.strip()
 
-            if not _line:
+            if stage == ParseStage.COMMENTS:
+                if not _line:
+                    seen_blank = True
+                    continue
+                if seen_blank or not _line.startswith("#"):
+                    raise GameFileError(f"Line {line_no}: only comments may follow a comment")
+            elif not _line:
                 raise GameFileError("No empty lines allowed ever.")
+
+            if _line.startswith("#"):
+                stage = ParseStage.COMMENTS
+                text = _line[1:]
+                comments.append(text[1:] if text.startswith(" ") else text)
+                continue
 
             header = re.fullmatch(self.HEADER_REGEX, _line)
 
@@ -324,5 +368,6 @@ class Game:
             horse_cells = horse_cells,
             budget = budget,
             mode = mode,
+            comments = tuple(comments),
         )
         return data
