@@ -13,6 +13,9 @@ from horse.solver.game import Game
 from horse.solver.solution import Solution
 from horse.solver.solver import solve
 
+MIN_THINKING = 3.0
+"""Seconds the thinking dialog stays up at least, even when the solver is quicker."""
+
 CLOSE_POLL = 0.5
 """Seconds between checks of whether the user closed the page."""
 
@@ -82,7 +85,9 @@ def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: floa
                      leave_open: bool = True,
                      emit: Callable[[str], None] = print,
                      open_board: Callable[..., ThinkingBoard] = open_level,
-                     sleep: Callable[[float], None] = time.sleep) -> int:
+                     sleep: Callable[[float], None] = time.sleep,
+                     clock: Callable[[], float] = time.monotonic,
+                     min_thinking: float = MIN_THINKING) -> int:
     """Show a thinking dialog while solving, then draw the final answer on the site's board.
 
     Never submits; the human presses Submit.
@@ -94,12 +99,17 @@ def play_interactive(client: Any, level: SiteLevel, game: Game, time_limit: floa
     solutions: list[Solution | None] = []
     board.reset()
     board.show_thinking(thinking_text(level))
+    shown_at = clock()
     thread = threading.Thread(target=_worker, args=(game, cols, time_limit, buffer, solutions),
                               daemon=True)
     thread.start()
     try:
         while thread.is_alive():
             thread.join(0.2)  # a timeout keeps Ctrl-C deliverable
+        # A fast solve still gets a few seconds of thinking on screen.
+        remaining = min_thinking - (clock() - shown_at)
+        if remaining > 0:
+            sleep(remaining)
     except KeyboardInterrupt:
         _hide_quietly(board)
         raise

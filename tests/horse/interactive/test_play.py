@@ -171,3 +171,26 @@ def test_cli_interactive_is_headed(tmp_path, monkeypatch):
     assert seen["headed"] is True and seen["interactive"] is True
     cli.main(["--data-dir", str(tmp_path), "play"])
     assert seen["headed"] is False
+
+
+def test_thinking_dialog_stays_up_for_the_minimum(monkeypatch):
+    """A solve faster than MIN_THINKING still waits, before the dialog goes and walls appear."""
+    b = FakeBoard()
+    now = [100.0]  # a fake clock the solve barely moves
+
+    def sleep(s):
+        b.events.append(("sleep", s))
+
+    real = play_mod.play_interactive
+
+    def play(*a, **kw):
+        kw.update(leave_open=False, sleep=sleep, clock=lambda: now[0], min_thinking=3.0,
+                  open_board=lambda page, level, *a, **k: b)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(play_mod, "play_interactive", play)
+    run(json.loads((FIXTURES / "daily_0001.json").read_text()))
+    ev = b.events
+    waits = [e for e in ev if isinstance(e, tuple) and e[0] == "sleep"]
+    assert waits and waits[0][1] == 3.0
+    assert ev.index("show") < ev.index(waits[0]) < ev.index("hide") < ev.index("click")
