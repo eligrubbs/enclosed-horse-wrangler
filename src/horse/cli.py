@@ -1,8 +1,78 @@
 """cli entrypoint for the horse commands"""
+import argparse
+import datetime
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from horse.scraper import commands
+from horse.scraper.client import Blocked, SiteClient
+from horse.scraper.store import Store
 
 
-def main() -> int:
-    """main entrypoint for cli"""
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="horse", description="enclose.horse puzzle tools.")
+    parser.add_argument("--data-dir", type=Path, default=Path("data"),
+                        help="folder for raw data, games and solutions (default: ./data)")
+    parser.add_argument("--delay", type=float, default=1.0,
+                        help="seconds between site requests (default: 1.0)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="print progress")
+    sub = parser.add_subparsers(dest="command", required=True)
 
-    print("hello from horse.")
+    p = sub.add_parser("fetch", help="download puzzles from the site into data/raw")
+    p.add_argument("--kind", choices=commands.KIND_CHOICES, default="all")
+    p.add_argument("--since", metavar="YYYY-MM-DD", type=_date,
+                   help="stop at puzzles older than this date")
+    p.add_argument("--limit", type=int, metavar="N", help="at most N puzzles per kind")
+    p.add_argument("--refresh", action="store_true",
+                   help="re-save puzzles already stored and don't stop at stored pages")
+    p.set_defaults(func=_fetch)
+
+    p = sub.add_parser("translate", help="turn stored puzzles into .horse files (offline)")
+    p.add_argument("--kind", choices=commands.KIND_CHOICES, default="all")
+    p.set_defaults(func=_translate)
+    return parser
+
+
+def _date(text: str) -> str:
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}") from None
+    return text
+
+
+def _fetch(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
+    summary = commands.FetchSummary()
+    code = 0
+    try:
+        with SiteClient(store.profile_dir, delay=args.delay) as client:
+            commands.fetch(store, client, args.kind, args.since, args.limit, args.refresh,
+                           today=datetime.date.today().isoformat(), summary=summary, log=log)
+    except Blocked as exc:
+        print(f"Blocked by the site, giving up: {exc}", file=sys.stderr)
+        code = 2
+    except KeyboardInterrupt:
+        print("Interrupted; stored data is intact, run again to resume.", file=sys.stderr)
+        code = 130
+    for line in summary.lines():
+        print(line)
+    return code or (1 if sum(summary.failed.values()) else 0)
+
+
+def _translate(args: argparse.Namespace, store: Store, log: Callable[[str], None]) -> int:
+    summary = commands.translate(store, args.kind, log=log)
+    for line in summary.lines():
+        print(line)
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """main entrypoint for cli"""
+    args = build_parser().parse_args(argv)
+    log = (lambda msg: print(msg, file=sys.stderr)) if args.verbose else (lambda msg: None)
+    return args.func(args, Store(args.data_dir), log)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

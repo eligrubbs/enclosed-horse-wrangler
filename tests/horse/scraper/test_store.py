@@ -129,3 +129,13 @@ def test_write_text_if_changed(store, tmp_path):
     assert store.write_text_if_changed(path, "two") is True
     assert path.read_text() == "two"
     assert path.stat().st_mtime_ns != before
+
+
+def test_iter_raw_levels_tolerant_mode(store):
+    fill(store)
+    store.save_raw("OXOLeo", fixture("bonus_lovebirds"), "bonus", parent="missing")
+    store.write_json(store.levels_dir / "bad.json", {"id": "bad", "_kind": "daily"})
+    errors = []
+    levels = list(store.iter_raw_levels(on_error=lambda raw, exc: errors.append(raw["id"])))
+    assert sorted(errors) == ["OXOLeo", "bad"]
+    assert all(lv.id not in errors for lv in levels) and len(levels) == 4

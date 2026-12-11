@@ -44,3 +44,21 @@ such that
 4. x_g + y_g <= 1
 5. x_g' <= x_g + y_g for all (g, g') in E
 6. 
+## Usage
+
+Build a local archive of the site's puzzles (`uv run horse ...`). Global options go before the
+subcommand: `--data-dir DIR` (default `./data`), `--delay SECONDS` between site requests
+(default 1.0) and `-v` for progress.
+
+```
+horse fetch [--kind daily|weekly|bonus|all] [--since YYYY-MM-DD] [--limit N] [--refresh]
+horse translate [--kind daily|weekly|bonus|all]
+```
+
+- `fetch` pages through the site's archive (read-only requests, one at a time) and stores each
+  puzzle as raw JSON in `data/raw/levels/`. It stops at `--since`, at `--limit`, or once the
+  archive is already stored, so a second run fetches nothing. `--refresh` re-saves what is
+  stored. Ctrl-C is safe: run it again to resume.
+- `translate` works offline. It writes a `.horse` file per supported puzzle to
+  `data/games/{daily,bonus,weekly}/`, and lists the puzzles it can't translate (Costly Walls,
+  Lava Gates, bad data) in `data/skipped.txt`. Running it again changes nothing.

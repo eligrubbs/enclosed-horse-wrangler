@@ -1,7 +1,7 @@
 """On-disk store for scraped data: raw API JSON, `.horse` and `.solution` files. No network access."""
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from horse.scraper.translate import KINDS, SiteLevel, game_filename
@@ -67,21 +67,32 @@ class Store:
     def load_raw(self, level_id: str) -> dict:
         return json.loads(self._level_file(level_id).read_text())
 
-    def iter_raw_levels(self) -> Iterator[SiteLevel]:
+    def iter_raw_levels(self, on_error: Callable[[dict, Exception], None] | None = None
+                        ) -> Iterator[SiteLevel]:
         """Every stored level as a SiteLevel: dailies, then bonus puzzles, then weeklies, each
-        sorted by number. A bonus puzzle's parent is read from the store."""
+        sorted by number. A bonus puzzle's parent is read from the store.
+
+        A level that can't be built (a missing parent, bad data) raises, unless `on_error` is
+        given: then it is called with the raw JSON and the exception, and the level is left out.
+        """
         raws = [json.loads(p.read_text()) for p in sorted(self.levels_dir.glob("*.json"))]
-        by_id = {raw["id"]: raw for raw in raws}
+        by_id = {raw.get("id"): raw for raw in raws}
         levels = []
         for raw in raws:
-            kind = raw[KIND_KEY]
-            parent = None
-            if kind == "bonus":
-                parent_raw = by_id.get(raw[PARENT_KEY])
-                if parent_raw is None:
-                    raise ValueError(f"Bonus {raw['id']} has no stored parent {raw[PARENT_KEY]!r}.")
-                parent = SiteLevel.from_json(parent_raw, parent_raw[KIND_KEY])
-            levels.append(SiteLevel.from_json(raw, kind, parent))
+            try:
+                kind = raw[KIND_KEY]
+                parent = None
+                if kind == "bonus":
+                    parent_raw = by_id.get(raw[PARENT_KEY])
+                    if parent_raw is None:
+                        raise ValueError(
+                            f"Bonus {raw['id']} has no stored parent {raw[PARENT_KEY]!r}.")
+                    parent = SiteLevel.from_json(parent_raw, parent_raw[KIND_KEY])
+                levels.append(SiteLevel.from_json(raw, kind, parent))
+            except (ValueError, KeyError, TypeError) as exc:
+                if on_error is None:
+                    raise
+                on_error(raw, exc)
         levels.sort(key=lambda lv: (_KIND_ORDER.index(lv.kind), lv.number, lv.id))
         yield from levels
 
