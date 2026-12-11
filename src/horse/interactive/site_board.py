@@ -5,11 +5,26 @@ from typing import Any, Callable
 from horse.interactive.events import STATE_JS, LevelState
 from horse.scraper.translate import SITE_URL, SiteLevel
 
+CARD_HOLD = 2.5
+"""Seconds an announced card stays fully visible."""
+
+CARD_FADE = 0.4
+"""Seconds an announced card takes to fade out."""
+
+THINKING_FADE = 0.3
+"""Seconds the thinking dialog takes to fade out before the walls are drawn."""
+
 INSET = 2.0
 """CSS px between the canvas edge and the grid, on every side."""
 
 SEEN_HELP_KEY = "enclose_seen_help"
 WEEKLY_INTRO_KEY = "enclose_weekly_intro_seen"
+
+
+
+class BrowserClosed(Exception):
+    """The user closed the browser."""
+
 
 BANNER_ID = "horse-banner"
 BANNER_COLOURS = {
@@ -99,6 +114,15 @@ _HIDE_THINKING_JS = """([id, styleId]) => {
     if (x) x.remove();
   }
 }"""
+
+_FADE_OUT_JS = """([id, ms, styleId]) => new Promise((resolve) => {
+  const el = document.getElementById(id);
+  const style = styleId && document.getElementById(styleId);
+  const done = () => { el?.remove(); style?.remove(); resolve(); };
+  if (!el) { style?.remove(); return resolve(); }
+  el.animate([{opacity: 1}, {opacity: 0}], {duration: ms, easing: 'ease-out', fill: 'forwards'})
+    .finished.then(done, done);
+})"""
 
 TARGET_ID = "horse-target"
 
@@ -300,6 +324,19 @@ class SiteBoard:
         colour = BANNER_COLOURS.get(kind, BANNER_COLOURS["progress"])
         self.page.evaluate(_BANNER_JS, [BANNER_ID, text, colour])
 
+    def announce(self, text: str, kind: str, hold: float | None = None,
+                 fade: float | None = None) -> None:
+        """Show a card for `hold` seconds, fade it out over `fade`, remove it. Blocks till gone.
+
+        The hold goes through `wait`, so a closed browser raises `BrowserClosed`.
+        """
+        hold = CARD_HOLD if hold is None else hold
+        fade = CARD_FADE if fade is None else fade
+        self.show_banner(text, kind)
+        if not self.wait(hold):
+            raise BrowserClosed
+        self.page.evaluate(_FADE_OUT_JS, [BANNER_ID, fade * 1000, None])
+
     def show_thinking(self, text: str) -> None:
         """Centre a dialog with a spinner over the page. Safe to call again with new text."""
         self.page.evaluate(_THINKING_JS, [THINKING_ID, THINKING_STYLE_ID, text])
@@ -307,11 +344,16 @@ class SiteBoard:
     def hide_thinking(self) -> None:
         self.page.evaluate(_HIDE_THINKING_JS, [THINKING_ID, THINKING_STYLE_ID])
 
+    def fade_thinking(self, fade: float | None = None) -> None:
+        """Fade the thinking dialog out, then remove it. Blocks until gone."""
+        fade = THINKING_FADE if fade is None else fade
+        self.page.evaluate(_FADE_OUT_JS, [THINKING_ID, fade * 1000, THINKING_STYLE_ID])
+
     def press(self, selector: str, label: str | None = None, duration: float = 1.0,
               kind: str = "progress") -> bool:
-        """Shrink a red box onto the element, then really click it. False if Esc cancelled.
+        """Announce the label (fully faded), shrink a red box onto the element, then click it.
 
-        Nothing is clicked on cancel. A closed browser makes `page.evaluate` raise, which is
+        False if Esc cancelled; nothing is clicked then. A closed browser makes `page.evaluate` raise, which is
         left to propagate.
         """
         target = self.page.locator(selector).first
@@ -319,7 +361,7 @@ class SiteBoard:
         if box is None:
             raise RuntimeError(f"Cannot press {selector!r}: it is not visible.")
         if label:
-            self.show_banner(label, kind)
+            self.announce(label, kind)  # fully faded before the box appears
         if not self.page.evaluate(_TARGET_JS, [box, duration * 1000, TARGET_ID]):
             return False
         box = target.bounding_box() or box  # it may have moved while the box shrank

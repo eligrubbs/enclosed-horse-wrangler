@@ -125,6 +125,10 @@ class FakeBoard:
         """Callables run on successive waits; once exhausted `until` decides when to close."""
         self.until = lambda: False
         self.resets = 0
+        self.overlay: str | None = None
+        """What is on screen right now: "thinking", or None. A card or box is never up
+        during a click or at the same time as another overlay."""
+        self.press_labels: list = []
 
     def wait(self, seconds):
         time.sleep(0.005)
@@ -147,12 +151,18 @@ class FakeBoard:
         self.targets.append((level_id, rows, cols))
 
     def show_thinking(self, text):
+        assert self.overlay is None, f"{self.overlay} is still up"
+        self.overlay = "thinking"
         self.log.append(("show", text))
 
     def hide_thinking(self):
+        self.overlay = None
         self.log.append("hide")
 
+    fade_thinking = hide_thinking
+
     def click(self, i):
+        assert self.overlay is None, f"clicked while {self.overlay} is up"
         self.log.append("click")
         self.walls ^= {i}
 
@@ -164,11 +174,10 @@ class FakeBoard:
     def read_walls(self):
         return set(self.walls)
 
-    def show_banner(self, text, kind):
+    def announce(self, text, kind):
+        assert self.overlay is None, f"card shown over {self.overlay}"
         self.banners.append((text, kind))
-
-    def hide_banner(self):
-        pass
+        self.log.append(f"card:{text}")
 
     def is_submitted(self):
         return self.submitted
@@ -180,6 +189,9 @@ class FakeBoard:
         return []
 
     def press(self, selector, label=None, duration=1.0, kind="progress"):
+        assert self.overlay is None, f"pressing while {self.overlay} is up"
+        if label:
+            self.press_labels.append(label)
         self.presses.append(selector)
         self.submitted = True
         return True
@@ -520,3 +532,12 @@ def test_solve_job_cancel_reaches_solver(monkeypatch):
     job.cancel()
     job._thread.join(2)
     assert job.done and job.cancelled and blocker.stopped == [1]
+
+
+def test_no_overlay_is_up_while_clicking_or_pressing_and_thinking_fades_first():
+    sess, board, _ = make(state())
+    run_until_idle(sess, board, extra=2)
+    log = board.log
+    assert "click" in log and board.presses  # the FakeBoard asserts the rest as it goes
+    assert log.index("hide") < log.index("click")
+    assert board.press_labels == ["Pressing Submit\u2026"]

@@ -242,7 +242,7 @@ class Session:
             self._shown_at = self.clock()
         elif action.card:
             self.emit(action.card)
-            self.board.show_banner(action.card, action.card_kind)
+            self.board.announce(action.card, action.card_kind)
 
     def _tick(self) -> None:
         job = self.job
@@ -254,11 +254,11 @@ class Session:
         if job.cancelled:
             return
         assert self.level is not None and self.game is not None and self.action is not None
-        self.board.hide_thinking()
+        self.board.fade_thinking()
         if job.error or job.result is None:
             msg = job.error or "No enclosure found."
             self.emit(msg)
-            self.board.show_banner(msg, "error")
+            self.board.announce(msg, "error")
             return
         self._draw_and_finish(job.result)
 
@@ -268,7 +268,8 @@ class Session:
         buffer = FrameBuffer()
         buffer.finish(final_frame(solution, game, cols, 0.0), solution.optimal)
         # The animator clears the board with `c`, which the bridge reports as a Reset.
-        Animator(self.board, buffer, game.budget, interval=0, sleep=self.sleep).run()
+        Animator(self.board, buffer, game.budget, interval=0, sleep=self.sleep,
+                 banners=False).run()
         later = self._drain_after_self_reset()
         if action.submit_allowed:
             play_mod._after_solve(self.board, level, game, solution, cols, self.submit,
@@ -294,4 +295,4 @@ class Session:
         if text == SUBMITTED_CARD:
             text += f" (solver: score {solution.score}, {len(solution.walls)}/{game.budget} walls)"
         self.emit(text)
-        self.board.show_banner(text, kind)
+        self.board.announce(text, kind)

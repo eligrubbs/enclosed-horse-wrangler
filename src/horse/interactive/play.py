@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from horse.interactive.animator import Board
 from horse.interactive.buffer import Frame
 from horse.interactive.events import EventBridge
-from horse.interactive.site_board import open_level
+from horse.interactive.site_board import BrowserClosed, open_level
 from horse.scraper.translate import SiteLevel, cell_to_site_index
 from horse.solver.game import Game
 from horse.solver.solution import Solution
@@ -35,10 +35,6 @@ SUBMIT_TIMEOUT = 15.0
 SUBMIT_POLL = 0.25
 
 
-class BrowserClosed(Exception):
-    """The user closed the browser."""
-
-
 def final_frame(solution: Solution, game: Game, cols: int, elapsed: float) -> Frame:
     """The solver's answer as a frame. Bound equals the objective when proven optimal."""
     n = len(solution.walls)
@@ -59,6 +55,12 @@ class ThinkingBoard(Board, Protocol):
 
     def hide_thinking(self) -> None:
         """Remove that dialog."""
+
+    def fade_thinking(self) -> None:
+        """Fade that dialog out, then remove it; returns once it is gone."""
+
+    def announce(self, text: str, kind: str) -> None:
+        """Show a card, hold it, fade it out; returns once it is gone."""
 
     def wait(self, seconds: float) -> bool:
         """Wait while the browser stays responsive. False once it has been closed."""
@@ -148,36 +150,36 @@ def _after_solve(board: Any, level: SiteLevel, game: Game, solution: Solution, c
                     f"{level.optimal_score}")
     if unproven:
         emit(unproven + "; not pressing Submit.")
-        board.show_banner(unproven + ". Not pressing Submit.", "error")
+        board.announce(unproven + ". Not pressing Submit.", "error")
         return 0
     drawn = {cell_to_site_index(cell, cols) for cell in solution.walls}
     if board.read_walls() != drawn:
         msg = "The board does not show our answer; not pressing Submit."
         emit(msg)
-        board.show_banner(msg, "error")
+        board.announce(msg, "error")
         return 0
     if board.is_submitted():
         msg = f"Already submitted: score {solution.score}."
         emit(msg)
-        board.show_banner(msg, "unproven")
+        board.announce(msg, "unproven")
         return 0
     if not submit:
         emit(f"Dry run: not pressing Submit. Optimal: {text}.")
-        board.show_banner(f"Dry run: not pressing Submit. Optimal: {text}.", "optimal")
+        board.announce(f"Dry run: not pressing Submit. Optimal: {text}.", "optimal")
         return 0
 
     emit(f"Matches the site's optimal score {level.optimal_score}. Pressing Submit.")
     if not board.press(SUBMIT, "Pressing Submit\u2026", kind="optimal"):
         msg = "Cancelled. Press Submit yourself if you want."
         emit(msg)
-        board.show_banner(msg, "unproven")
+        board.announce(msg, "unproven")
         return 0
     return _await_submission(board, game, solution, submit_timeout, emit)
 
 
 def _fail(board: Any, emit: Callable[[str], None], msg: str) -> int:
     emit(msg)
-    board.show_banner(msg, "error")
+    board.announce(msg, "error")
     return 1
 
 
@@ -188,8 +190,9 @@ def _await_submission(board: Any, game: Game, solution: Solution, timeout: float
     for _ in range(max(1, math.ceil(timeout / SUBMIT_POLL))):
         _wait(board, SUBMIT_POLL)
         if board.is_submitted():
-            board.hide_banner()
-            emit(f"Submitted: score {solution.score}.")
+            msg = f"Submitted: score {solution.score}."
+            emit(msg)
+            board.announce(msg, "optimal")
             return 0
         dialogs = board.take_dialogs()
         if dialogs:
@@ -201,6 +204,6 @@ def _await_submission(board: Any, game: Game, solution: Solution, timeout: float
             confirmed = True
             if not board.press(UNUSED_CONFIRM, f"Confirming: {unused} unused walls",
                                kind="optimal"):
-                board.show_banner("Cancelled. Press Submit yourself if you want.", "unproven")
+                board.announce("Cancelled. Press Submit yourself if you want.", "unproven")
                 return 0
     return _fail(board, emit, "Submit did not complete; check the page.")

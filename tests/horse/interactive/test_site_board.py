@@ -1,7 +1,8 @@
 import pytest
 
 from horse.interactive.site_board import (
-    BANNER_ID, THINKING_ID, SiteBoard, cell_center, level_url, open_level, pick_walls)
+    BANNER_ID, CARD_FADE, CARD_HOLD, THINKING_FADE, THINKING_ID, THINKING_STYLE_ID, BrowserClosed,
+    SiteBoard, cell_center, level_url, open_level, pick_walls)
 from horse.interactive.events import LevelState
 from horse.scraper.translate import SiteLevel
 
@@ -329,11 +330,56 @@ def test_press_not_visible_raises():
     assert page.evals == []
 
 
-def test_press_label_shows_banner_first():
+def test_press_label_announces_fully_before_the_box_shrinks():
     page = PressPage([B1])
-    SiteBoard(page, 2, 2).press("#b", "Pressing Reset", kind="optimal")
+    board = SiteBoard(page, 2, 2)
+    board.wait = lambda s: page.evals.append(("wait", s)) or True
+    board.press("#b", "Pressing Reset", kind="optimal")
+    kinds = [a[0] if a[0] == "wait" else (a[1][0] if isinstance(a[1][0], str) else "box")
+             for a in page.evals]
     assert page.evals[0][1][:2] == [BANNER_ID, "Pressing Reset"]
-    assert len(page.evals) == 3
+    assert kinds == [BANNER_ID, "wait", BANNER_ID, "box", "horse-target"]
+    assert page.evals[2][1][1] == CARD_FADE * 1000  # the fade, then the box
+    assert len(page.evals) == 5
+
+
+def test_announce_shows_waits_fades_and_removes_in_order():
+    page = FakePage([BOX])
+    board = SiteBoard(page, 2, 2)
+    board.wait = lambda s: page.evals.append(("wait", s)) or True
+    board.announce("hello", "optimal", hold=1.5, fade=0.2)
+    (j1, a1), w, (j2, a2) = page.evals
+    assert a1 == [BANNER_ID, "hello", "#2f855a"]
+    assert w == ("wait", 1.5)
+    assert a2 == [BANNER_ID, 200.0, None]
+    assert "animate" in j2 and "finished" in j2 and ".remove()" in j2
+
+
+def test_announce_defaults_are_the_module_constants():
+    assert (CARD_HOLD, CARD_FADE) == (2.5, 0.4)
+    page = FakePage([BOX])
+    board = SiteBoard(page, 2, 2)
+    waited = []
+    board.wait = lambda s: waited.append(s) or True
+    board.announce("x", "progress")
+    assert waited == [CARD_HOLD] and page.evals[-1][1][1] == CARD_FADE * 1000
+
+
+def test_announce_on_a_closed_browser_raises_and_does_not_fade():
+    page = FakePage([BOX])
+    board = SiteBoard(page, 2, 2)
+    board.wait = lambda s: False
+    with pytest.raises(BrowserClosed):
+        board.announce("x", "progress")
+    assert len(page.evals) == 1
+
+
+def test_fade_thinking_fades_then_removes_dialog_and_style():
+    page = FakePage([BOX])
+    SiteBoard(page, 2, 2).fade_thinking()
+    js, arg = page.evals[0]
+    assert arg == [THINKING_ID, THINKING_FADE * 1000, THINKING_STYLE_ID]
+    assert "animate" in js and ".remove()" in js
 
 
 def test_press_without_label_shows_no_banner():

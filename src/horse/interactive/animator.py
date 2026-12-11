@@ -48,6 +48,7 @@ class Animator:
         click_gap: float = 0.15,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        banners: bool = True,
     ):
         self.board = board
         self.buffer = buffer
@@ -56,6 +57,8 @@ class Animator:
         self.click_gap = click_gap
         self.clock = clock
         self.sleep = sleep
+        self.banners = banners
+        """False draws the walls with nothing else on screen (interactive mode)."""
         self.stop = threading.Event()
         """Set it (e.g. on Ctrl-C) to leave `run` after the current frame."""
         self.current: set[int] = set()
@@ -83,7 +86,8 @@ class Animator:
     def _show(self, frame: Frame, kind: str) -> None:
         if set(frame.walls) != self.current:
             self._draw(set(frame.walls))
-        self.board.show_banner(self._progress_text(frame), kind)
+        if self.banners:
+            self.board.show_banner(self._progress_text(frame), kind)
 
     def _progress_text(self, frame: Frame) -> str:
         bound = "?" if frame.bound_score is None else frame.bound_score
@@ -117,6 +121,11 @@ class Animator:
             self.current = set(seen)
 
     def _finish(self) -> None:
+        if not self.banners:
+            final = self.buffer.final
+            if final is not None and set(final.walls) != self.current:
+                self._draw(set(final.walls))
+            return
         final = self.buffer.final
         if final is None:
             self.board.show_banner(self.buffer.message or "No solution found.", "error")

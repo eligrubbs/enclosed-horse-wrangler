@@ -103,6 +103,14 @@ def test_one_frame_per_interval_and_click_gap():
     assert [b[1] for b in board.banners] == ["progress", "progress", "optimal"]
 
 
+def test_banners_false_shows_nothing_but_still_draws():
+    anim, board, buf, _ = make(banners=False)
+    buf.put(frame({1}, 5))
+    buf.finish(frame({1, 2}, 7), True)
+    anim.run()
+    assert board.banners == [] and board.walls == {1, 2}
+
+
 def test_progress_banner_text():
     anim, board, buf, _ = make()
     buf.put(frame({1}, 10, bound=12, elapsed=2.54))
