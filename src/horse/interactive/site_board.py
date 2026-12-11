@@ -217,7 +217,10 @@ def level_url(level: SiteLevel) -> str:
     Daily `/play/<date>`, weekly `/weekly/<date>`, bonus the parent daily's `/play/<date>`
     (the bonus is switched to in-page). `/play/<id>` loads a plain level with a bare
     leaderboard, so it is only the fallback for a locked bonus: see `bonus_fallback_url`.
+    Community levels have no date and only exist at `/play/<id>`.
     """
+    if level.kind == "community":
+        return f"{SITE_URL}/play/{level.id}"
     if level.kind == "weekly":
         return f"{SITE_URL}/weekly/{level.date}"
     return f"{SITE_URL}/play/{level.date}"

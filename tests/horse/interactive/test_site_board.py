@@ -132,6 +132,8 @@ def test_level_url_per_kind():
     assert level_url(level("weekly")) == "https://enclose.horse/weekly/2026-01-01"
     # a bonus lives on its parent daily's page (the bonus carries the daily's date)
     assert level_url(bonus()) == "https://enclose.horse/play/2026-01-01"
+    # community levels have no date: only their id addresses them
+    assert level_url(level("community", id="RMAkBi")) == "https://enclose.horse/play/RMAkBi"
 
 
 class _Loc:
