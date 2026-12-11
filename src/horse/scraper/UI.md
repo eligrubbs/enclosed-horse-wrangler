@@ -128,15 +128,89 @@ without any prior hover. Touch events are handled too.
   (optimal 60 = 30 + 30) it showed 30, apparently one area's score. Compare against the API's
   `optimalScore`, not this text.
 
-## Submit (not pressed)
+## Submit (not pressed on the real site)
 
-- The second `<canvas>` in `#playButtons`: `page.locator("#playButtons canvas").nth(1)`. Disabled
-  (`cursor: not-allowed`) until the horse is enclosed. Its label becomes "Results" if already submitted.
-- From the code, clicking it opens, as needed, "unused walls" and "better score exists" confirmation modals
-  (`#unusedWallsTipOverlay`, `#betterScoreOverlay`, `#checkSolutionOverlay`), then POSTs
-  `/levels/{id}/submit` with the walls and shows the results modal (`#resultsOverlay`). Treat any click on it as a
-  real submission. Interactive mode must not click it.
-- A third (hidden) canvas holds the optimal-overlay toggle and a fourth is the pink horse button.
+- The second `<canvas>` in `#playButtons`: `page.locator("#playButtons canvas").nth(1)` (120x44 at 1280x900).
+  Its label becomes "Results" if already submitted. The other canvases there are: 3rd and 4th zero-size
+  placeholders, 5th the pink unicorn (60x44, "BONUS ROUND LOCKED" modal until the daily is submitted). The
+  scale icon (44x44, opens `#checkSolutionOverlay`) is not shown in the headless run; it is a separate
+  "check my solution" button, not part of the Submit button's path. Details in "Submit flow" below.
+
+## Submit flow
+
+Probed 2026-12-11 on the scratch profile, headless, with a route guard installed before any navigation
+(`context.route("**/*", guard)`: abort any non-GET/HEAD/OPTIONS request to an `enclose.horse` host, and any URL
+containing `/submit`, and log it). Old dailies only (2026-12-08, `rLbLnz`, 8 walls, optimal 34). Nothing was
+sent; `enclose_submissions` stayed empty. Scripts: `probe.py`, `probe2.py` in the step 9 scratch directory.
+Handler read from the bundle (`Xs()`), then confirmed by clicking.
+
+**Order of checks when Submit is clicked** (`Xs`):
+
+1. Already submitted (`enclose_submissions` has the id): just opens `#resultsOverlay`. No POST.
+2. **Better score**: if the score on the board is lower than the best this browser has seen on this level
+   (`bestScore` in `enclose_progress`), `#betterScoreOverlay` ("Hold Your Horses!").
+3. **Unused walls**: if walls remain (and the level is not a costly-walls bonus) and
+   `localStorage.unusedWallsTipDismissed !== "true"`, `#unusedWallsTipOverlay` ("Horse Tip!").
+4. POST `https://api.enclose.horse/api/levels/<id>/submit`, body `{"walls":[site indices],"name"?,"isEasy"?}`
+   (`name` from `localStorage.enclose_name`).
+
+No name prompt, no keyboard shortcut. `#checkSolutionOverlay` ("Perfect!" / "So close!" ..., buttons "Keep Playing"
+and "Submit") belongs to the scale-icon button, not Submit.
+
+**Pop-ups**, all `.modal-overlay` divs that get class `visible` when open (screenshots: `A_2_after_submit.png`,
+`C_betterscore.png` in the step 9 scratch directory). Buttons are canvases inside a container div. At 1280x900:
+
+| overlay | shown when | confirm (proceed) | cancel |
+|---|---|---|---|
+| `#unusedWallsTipOverlay`, text "You have N unused wall(s) remaining. Are you sure you want to submit?" | walls left, tip not dismissed | `#submitBtnContainer canvas` "Submit" (120x48 at 646,479) | `#cancelBtnContainer canvas` "Go back" (514,479), or a mouse click on the backdrop |
+| `#betterScoreOverlay`, text "You had a better run on this one. On the board 28 / Your best 34" | board score < best seen | `#betterScoreSubmitContainer canvas` "Submit 28" (116x42 at 491,496), or click `#betterScoreCurrentPanel` | `#betterScoreCancelContainer canvas` "Go back" (132x44 at 574,577) |
+| (same) | | `#betterScoreRestoreContainer canvas` "Use 34" (673,496) swaps the best walls onto the board, no submit; or click `#betterScoreBestPanel` | |
+
+- The unused-walls tip has a checkbox `#neverShowUnusedTip` ("Never show me this horse tip again"): ticking it and
+  confirming writes `unusedWallsTipDismissed = "true"` for good. Leave it unticked.
+- Confirming the better-score overlay with "Submit N" goes on to the unused-walls tip if walls are left.
+- Cancel closes the overlay and nothing else changes (walls stay, no request). `Escape` and `Enter` do nothing:
+  no key handler exists besides `c`, `Ctrl+Z`, `Ctrl+Shift+Z`/`Ctrl+Y`.
+- Wait for the overlay with `.modal-overlay.visible` (it appears within about 1 s; the 1.2 s sleep in the probe was
+  enough). The unused-walls modal's text is the cheapest check that the right overlay is up.
+
+**Experiment A** (7 of 8 walls, score 28; made by solving with budget 7): Submit -> only
+`#unusedWallsTipOverlay` ("You have 1 unused wall remaining."). "Go back" closed it, no request; a backdrop click
+closed it. Re-open and "Submit" -> POST `{"walls":[7,14,24,34,54,70,94]}` (aborted).
+
+**Experiment B** (all 8 walls, optimal 34): Submit -> no overlay at all; the POST goes out immediately.
+
+**Experiment B2** (optimal drawn first, then cleared and 7 walls at 28): Submit -> `#betterScoreOverlay`; "Go back"
+closed it with no request, "Submit 28" led to the unused-walls tip, "Use 34" put the 8 best walls back (score 34).
+This shows up in practice when a run was drawn before: `bestScore` persists in `enclose_progress` across `c`.
+
+**The aborted POST.** With the request aborted, `fetch` rejects with `TypeError: Failed to fetch`. The page runs
+`alert("Error: Failed to fetch")` (a real JS dialog: Playwright auto-dismisses it unless a `page.on("dialog")`
+handler is set; the probe recorded and dismissed it), then re-enables the button with text "Submit" (yellow, cursor
+`pointer`). No overlay, walls untouched, `enclose_submissions` unchanged, console only "Failed to load resource:
+net::ERR_FAILED". So a failure shows as: dialog event, no new `enclose_submissions` entry, button still "Submit".
+Guard log for the runs listed the aborted `POST .../api/levels/rLbLnz/submit` and Cloudflare's `/cdn-cgi/rum` beacon.
+
+**Enabled state.** The Submit canvas is `cursor: not-allowed` until the horse is enclosed (`areaValuePlay` is a
+number), `cursor: pointer` after. The label cannot be read from the DOM (canvas); use `enclose_submissions` and
+overlays instead. Pressing it while disabled did nothing. `Enter` did nothing in either state.
+
+**What a successful submit changes** (from the code, not observed):
+
+1. Button text "Submitting..." and disabled while the request is in flight.
+2. `enclose_submissions[<id>] = {walls, score, isEasy}` (`localStorage`). The id is the played level's id
+   (a bonus has its own id).
+3. `enclose_progress[<id>]` is deleted.
+4. The button becomes "Results", enabled; the scale button is hidden; the unicorn (bonus) button unlocks.
+5. `#resultsOverlay` is shown (class `visible`) with the response's stats, immediately after the response (it
+   first paints "Loading..." only on the already-submitted path). For a daily/weekly page it has the tier label and
+   `#histSvg`; the stats fetch for already-submitted levels is a GET `/levels/<id>/stats`.
+
+**Best signal for "submitted":** `id in JSON.parse(localStorage.enclose_submissions || "{}")` (the same
+`_SUBMITTED_JS` as `site_board.py`), polled every ~0.5 s. It flips in the same tick as the modal opens, survives a
+reload, and does not depend on layout. `#resultsOverlay.visible` is a good second signal but can be closed by the user.
+Poll also for failure: a `dialog` event (`Error: ...`), which leaves the entry absent. Expect the round trip to the
+API to be about a second or two (not measured; the real POST was never sent).
 
 ## Modals on load
 
